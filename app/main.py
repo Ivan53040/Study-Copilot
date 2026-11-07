@@ -121,8 +121,25 @@ def create_app() -> FastAPI:
     # interface from this same origin. Mounted last, so API routes always win.
     web_dir = os.environ.get("STUDY_COPILOT_WEB_DIR")
     if web_dir and os.path.isfile(os.path.join(web_dir, "index.html")):
-        app.mount("/", StaticFiles(directory=web_dir, html=True), name="web")
+        app.mount("/", _WebFiles(directory=web_dir, html=True), name="web")
     return app
+
+
+class _WebFiles(StaticFiles):
+    """Built interface files with cache rules that survive rebuilds.
+
+    Pages (index.html) are always re-checked, so a rebuilt interface shows on
+    the next start instead of an old cached copy. Files under assets/ have the
+    build hash in their name and never change, so they may be cached for good.
+    """
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        if path.replace("\\", "/").startswith("assets/"):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 app = create_app()
