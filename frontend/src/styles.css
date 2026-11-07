@@ -971,6 +971,8 @@ pre { background: var(--code-bg); padding: 12px; border-radius: 10px; overflow-x
 
 /* ---- Mermaid diagrams ---- */
 .md pre:has(.mermaid) { background: none; border: none; padding: 0; }
+.md pre:has(.math-block) { background: none; border: none; padding: 0; overflow: visible; }
+.md .math-block { display: block; font-family: inherit; font-size: 1rem; }
 .md .mermaid { display: flex; justify-content: center; margin: 0 0 1em; }
 .md .mermaid svg { max-width: 100%; height: auto; }
 .mermaid-error { color: var(--danger); white-space: pre-wrap; }

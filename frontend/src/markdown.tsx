@@ -161,12 +161,46 @@ export const mdRemarkPlugins = [remarkGfm, remarkMath, remarkCallouts] as any[];
 // $...$ and $$...$$ math before syntax highlighting handles code blocks.
 export const mdRehypePlugins = [rehypeRaw, lazyRehype("rehypeKatex"), lazyRehype("rehypeHighlight")] as any[];
 
-// Base components: render ```mermaid blocks as diagrams; keep highlight classes
-// on all other code.
+// ```latex / ```math / ```tex blocks render as formulas (KaTeX) instead of
+// code. The source text shows until KaTeX has loaded. Blank lines separate
+// several formulas in one block.
+const MATH_LANG = /\blanguage-(latex|math|tex|katex)\b/;
+
+function MathBlock({ code }: { code: string }) {
+  const [, setReady] = useState(Boolean(extras));
+  useEffect(() => onMarkdownExtrasReady(() => setReady(true)), []);
+  if (!extras) {
+    void loadMarkdownExtras().catch(() => {});
+    return <code>{code}</code>;
+  }
+  const { katex } = extras;
+  const formulas = code
+    .split(/\n\s*\n/)
+    .map((part) => part.trim().replace(/^\$\$|\$\$$/g, "").trim())
+    .filter(Boolean);
+  return (
+    <span className="math-block">
+      {formulas.map((formula, index) => (
+        <span
+          key={index}
+          dangerouslySetInnerHTML={{
+            __html: katex.renderToString(formula, { displayMode: true, throwOnError: false }),
+          }}
+        />
+      ))}
+    </span>
+  );
+}
+
+// Base components: render ```mermaid blocks as diagrams and ```latex blocks as
+// math; keep highlight classes on all other code.
 export const mdComponents: Components = {
   code({ className, children, ...props }: any) {
     if (className && className.includes("language-mermaid")) {
       return <Mermaid code={nodeText(children).replace(/\n$/, "")} />;
+    }
+    if (className && MATH_LANG.test(className)) {
+      return <MathBlock code={nodeText(children).replace(/\n$/, "")} />;
     }
     return (
       <code className={className} {...props}>

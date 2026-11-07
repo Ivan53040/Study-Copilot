@@ -3,6 +3,7 @@
 // it, instead of weighing down the first load.
 import rehypeHighlight from "rehype-highlight";
 import rehypeKatex from "rehype-katex";
+import katex from "katex";
 import "katex/dist/katex.min.css";
 
-export { rehypeHighlight, rehypeKatex };
+export { katex, rehypeHighlight, rehypeKatex };
