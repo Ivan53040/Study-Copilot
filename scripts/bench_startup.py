@@ -181,6 +181,16 @@ class _Beacons(http.server.BaseHTTPRequestHandler):
         pass
 
 
+def _environment(box: Path) -> dict[str, str]:
+    """This process's environment, with only the sandbox's app settings.
+
+    An inherited STUDY_COPILOT_CONFIG would make the app open, and sync, the
+    real vault.
+    """
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("STUDY_COPILOT_")}
+    return {**env, "STUDY_COPILOT_CONFIG": str(box / "config.yaml")}
+
+
 def _run_once(box: Path, timeout: float, stay_open: float = 0) -> dict[str, float]:
     _Beacons.seen.clear()
     options: dict = {}
@@ -193,7 +203,7 @@ def _run_once(box: Path, timeout: float, stay_open: float = 0) -> dict[str, floa
         startup.wShowWindow = 7  # minimised, like the shortcut
         options = {"startupinfo": startup, "creationflags": subprocess.CREATE_NEW_CONSOLE}
     started = time.perf_counter()
-    subprocess.Popen(command, cwd=box, **options)
+    subprocess.Popen(command, cwd=box, env=_environment(box), **options)
     try:
         with _Beacons.changed:
             if not _Beacons.changed.wait_for(lambda: "ready" in _Beacons.seen, timeout):

@@ -78,7 +78,7 @@ def _load_server():
     sys.path[:] = [ROOT] + [path for path in sys.path if path not in (ROOT, SCRIPTS)]
     # Start the sync, the vault index and other background work after the first page.
     os.environ.setdefault("STUDY_COPILOT_WARMUP_DELAY", "2")
-    os.environ.setdefault("STUDY_COPILOT_WEB_DIR", WEB_DIR)
+    os.environ["STUDY_COPILOT_WEB_DIR"] = WEB_DIR
     # Skips opening the metadata of every installed package to look for plugins.
     os.environ.setdefault("PYDANTIC_DISABLE_PLUGINS", "__all__")
     gc.disable()  # nearly everything created while importing stays alive

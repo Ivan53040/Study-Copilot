@@ -50,7 +50,9 @@ jobs:
 
   e2e:
     name: Browser smoke tests
-    runs-on: ubuntu-latest
+    # Not ubuntu-latest: that is 26.04 now, which the pinned Playwright (1.56)
+    # has no Chromium for. Raise both together.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     needs: frontend
     steps:
