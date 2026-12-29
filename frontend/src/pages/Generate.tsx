@@ -4,10 +4,14 @@ import { mdComponents, mdRehypePlugins, mdRemarkPlugins } from "../markdown";
 import { api } from "../api";
 import type { Job, NotePreview, TransformationTemplate } from "../types";
 import { Warnings } from "../components";
+import { openContextMenu } from "../contextMenu";
 import { CoursePicker } from "../CoursePicker";
+import { contentItems, copyPathItems, revealItem, useAppActions } from "../menus";
+import { copyText } from "../toast";
 import type { VaultScope } from "../types";
 
 export function GeneratePage() {
+  const app = useAppActions();
   const [scope, setScope] = useState<VaultScope | null>(null);
   const [week, setWeek] = useState("");
   const [topic, setTopic] = useState("");
@@ -183,7 +187,34 @@ export function GeneratePage() {
         <>
           <Warnings items={preview.warnings} />
           {preview.content ? (
-            <div className="preview">
+            <div
+              className="preview"
+              onContextMenu={(event) => {
+                const { items, only } = contentItems(event, app);
+                const { openNote } = app;
+                openContextMenu(event, [
+                  ...items,
+                  "-",
+                  !only && {
+                    label: "Copy whole note",
+                    icon: "copy",
+                    run: () => void copyText(preview.content, "Note copied"),
+                  },
+                  !only && !savedPath && {
+                    label: "Save to vault",
+                    icon: "download",
+                    disabled: saving,
+                    run: () => void save(),
+                  },
+                  !only && savedPath && openNote && {
+                    label: "Open in Notes",
+                    icon: "file-text",
+                    run: () => openNote(savedPath),
+                  },
+                  ...(savedPath && !only ? [revealItem(savedPath), "-" as const, ...copyPathItems(savedPath)] : []),
+                ]);
+              }}
+            >
               <div className="muted small" style={{ marginBottom: 8 }}>
                 {preview.title} → <code>{preview.target_path}</code>
               </div>

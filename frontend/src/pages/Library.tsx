@@ -2,9 +2,12 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { DocumentRow, TransformationTemplate, VaultScope } from "../types";
 import { TrustBadge } from "../components";
+import { openContextMenu } from "../contextMenu";
 import { CoursePicker } from "../CoursePicker";
+import { fileItems, useAppActions } from "../menus";
 
 export function LibraryPage() {
+  const app = useAppActions();
   const [selected, setSelected] = useState<VaultScope | null>(null);
   const [docs, setDocs] = useState<DocumentRow[]>([]);
   const [templates, setTemplates] = useState<TransformationTemplate[]>([]);
@@ -49,13 +52,13 @@ export function LibraryPage() {
     }
   };
 
-  const runTransformation = async (document: DocumentRow) => {
-    if (!templateId) return;
+  const runTransformation = async (document: DocumentRow, template = templateId) => {
+    if (!template) return;
     setError(null);
     setMessage("");
     try {
       const result = await api.runTransformation({
-        template_id: templateId,
+        template_id: template,
         target_kind: "document",
         target_ref: String(document.id),
       });
@@ -104,7 +107,35 @@ export function LibraryPage() {
             <thead><tr><th>Title</th><th>Week</th><th>Type</th><th>Trust</th><th>Chunks</th><th></th></tr></thead>
             <tbody>
               {docs.map((document) => (
-                <tr key={document.id}>
+                <tr
+                  key={document.id}
+                  onContextMenu={(event) => {
+                    const { quiz } = app;
+                    openContextMenu(event, [
+                      ...fileItems(document.path, app),
+                      "-",
+                      quiz && {
+                        label: "Quiz me on this document",
+                        icon: "graduation-cap",
+                        run: () =>
+                          quiz({
+                            topic: document.title,
+                            course: selected?.course ?? null,
+                            documentIds: [document.id],
+                            origin: `Quiz on “${document.title}”.`,
+                          }),
+                      },
+                      {
+                        label: "Transform with",
+                        icon: "sparkles",
+                        items: templates.map((template) => ({
+                          label: template.name,
+                          run: () => void runTransformation(document, template.id),
+                        })),
+                      },
+                    ]);
+                  }}
+                >
                   <td>{document.title}</td>
                   <td>{document.week ?? "—"}</td>
                   <td className="muted">{document.document_type ?? "—"}</td>

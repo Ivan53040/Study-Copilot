@@ -548,6 +548,13 @@ export const api = {
       { method: "PUT", body: JSON.stringify({ path, content }) },
     ),
 
+  /** A new note; fails (409) when there is already a file at `path`. */
+  vaultCreateNote: (path: string, content: string) =>
+    request<{ path: string; written: boolean }>("/vault/note", {
+      method: "PUT",
+      body: JSON.stringify({ path, content, create: true }),
+    }),
+
   vaultCreateFolder: (path: string) =>
     request<{ path: string; created: boolean }>("/vault/folder", {
       method: "POST",
@@ -633,7 +640,7 @@ export const api = {
     }),
 
   vaultMove: (from_path: string, to_folder: string) =>
-    request<{ from: string; to: string; type: "file" | "folder" }>("/vault/move", {
+    request<{ from: string; to: string; type: "file" | "folder"; links_updated: number }>("/vault/move", {
       method: "POST",
       body: JSON.stringify({ from_path, to_folder }),
     }),

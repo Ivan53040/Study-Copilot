@@ -2,9 +2,20 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { api } from "./api";
 import type { AppSettings, ConversationSummary, Health } from "./types";
 import { BrandMark, Icon } from "./icons";
-import { useDismiss } from "./components";
-import { ChatPage, type QuizFromAnswer } from "./pages/Chat";
+import { ContextMenuHost, openContextMenu, openMenuBelow, type MenuItems } from "./contextMenu";
+import {
+  AppActionsProvider,
+  contentItems,
+  copyPathItems,
+  systemItems,
+  type AppActions,
+  type QuizRequest,
+} from "./menus";
+import { ToastHost, copyText, report } from "./toast";
+import { ChatPage, conversationMarkdown, type ComposerInsert, type QuizFromAnswer } from "./pages/Chat";
+import { TranslationPopup, useTranslationPopup } from "./pages/notes/TranslationLayer";
 import type { QuizPreset } from "./pages/Quiz";
+import type { SearchPreset } from "./pages/Search";
 import { loadMarkdownExtras, onMarkdownExtrasReady } from "./markdown";
 import { type Appearance, loadAppearance } from "./theme";
 
@@ -146,12 +157,15 @@ function QuickOpen({
   onOpenNote,
   onOpenChat,
   onOpenTab,
+  chatItems,
 }: {
   recents: ConversationSummary[];
   onClose: () => void;
   onOpenNote: (path: string) => void;
   onOpenChat: (id: number) => void;
   onOpenTab: (tab: Tab) => void;
+  /** Right-click items for a chat, after "Open". */
+  chatItems: (id: number) => MenuItems;
 }) {
   const [q, setQ] = useState("");
   const [notes, setNotes] = useState<{ path: string; title: string }[]>([]);
@@ -204,9 +218,16 @@ function QuickOpen({
     onClose();
   };
 
+  const itemMenu = (item: QuickItem): MenuItems => [
+    { label: "Open", icon: "external-link", run: () => run(item) },
+    "-",
+    ...(item.kind === "note" ? [...systemItems(item.path), "-" as const, ...copyPathItems(item.path)] : []),
+    ...(item.kind === "chat" ? chatItems(item.id) : []),
+  ];
+
   let lastKind: string | null = null;
   return (
-    <div className="qo-backdrop" onMouseDown={onClose}>
+    <div className="qo-backdrop" onMouseDown={(e) => e.button === 0 && onClose()}>
       <div className="qo-panel" role="dialog" aria-label="Quick open" onMouseDown={(e) => e.stopPropagation()}>
         <div className="qo-input-row">
           <Icon name="search" size={17} />
@@ -248,6 +269,7 @@ function QuickOpen({
                   className={`popover-item${index === focus ? " focus" : ""}`}
                   onMouseEnter={() => setFocus(index)}
                   onClick={() => run(item)}
+                  onContextMenu={(event) => openContextMenu(event, itemMenu(item))}
                 >
                   <Icon
                     name={item.kind === "note" ? "file-text" : item.kind === "chat" ? "message-circle" : item.icon}
@@ -281,32 +303,22 @@ function RecentItem({
   active,
   onOpen,
   onRename,
-  onDelete,
+  menuItems,
 }: {
   convo: ConversationSummary;
   active: boolean;
   onOpen: () => void;
   onRename: (title: string) => void;
-  onDelete: () => void;
+  /** The same menu opens on right-click and from the ⋮ button. */
+  menuItems: (rename: () => void) => MenuItems;
 }) {
-  const [menu, setMenu] = useState<{ top: number; left: number } | null>(null);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(convo.title);
-  const wrap = useRef<HTMLDivElement>(null);
-  const pop = useRef<HTMLDivElement>(null);
-  useDismiss(Boolean(menu), () => setMenu(null), [wrap, pop]);
-
-  const toggleMenu = (button: HTMLElement) => {
-    if (menu) {
-      setMenu(null);
-      return;
-    }
-    // Fixed position so the scrolling sidebar can't clip it; flip up near the bottom.
-    const rect = button.getBoundingClientRect();
-    const height = 92;
-    const top = rect.bottom + height + 8 > window.innerHeight ? rect.top - height - 4 : rect.bottom + 4;
-    setMenu({ top, left: Math.max(8, rect.right - 180) });
-  };
+  const items = () =>
+    menuItems(() => {
+      setDraft(convo.title);
+      setEditing(true);
+    });
 
   if (editing) {
     return (
@@ -334,7 +346,7 @@ function RecentItem({
   }
 
   return (
-    <div className="sb-recent" ref={wrap}>
+    <div className="sb-recent" onContextMenu={(event) => openContextMenu(event, items)}>
       <button
         type="button"
         className={`sb-item${active ? " active" : ""}`}
@@ -345,41 +357,13 @@ function RecentItem({
       </button>
       <button
         type="button"
-        className={`sb-item-menu${menu ? " open" : ""}`}
+        className="sb-item-menu"
+        aria-haspopup="menu"
         aria-label={`More options for ${convo.title}`}
-        onClick={(event) => toggleMenu(event.currentTarget)}
+        onClick={(event) => openMenuBelow(event.currentTarget, items())}
       >
         <Icon name="more-vertical" size={15} />
       </button>
-      {menu && (
-        <div
-          ref={pop}
-          className="popover"
-          style={{ position: "fixed", top: menu.top, left: menu.left, width: 180, minWidth: 180 }}
-        >
-          <button
-            type="button"
-            className="popover-item"
-            onClick={() => {
-              setMenu(null);
-              setDraft(convo.title);
-              setEditing(true);
-            }}
-          >
-            <Icon name="pencil" size={15} /> Rename
-          </button>
-          <button
-            type="button"
-            className="popover-item danger"
-            onClick={() => {
-              setMenu(null);
-              onDelete();
-            }}
-          >
-            <Icon name="trash" size={15} /> Delete
-          </button>
-        </div>
-      )}
     </div>
   );
 }
@@ -387,6 +371,10 @@ function RecentItem({
 /* ------------------------------------------------------------------------ */
 /* App                                                                       */
 /* ------------------------------------------------------------------------ */
+
+/** Windows of their own: only what is inside them gets a menu there, not the page's. */
+const MODALS =
+  '[role="dialog"], .qo-backdrop, .organizer-backdrop, .lecture-viewer-backdrop, .local-graph-panel, .editor-menu-backdrop';
 
 const noteName = (path: string) => (path.split("/").pop() ?? path).replace(/\.(md|markdown|txt)$/i, "");
 
@@ -430,13 +418,16 @@ export function App() {
   // Text to start a new chat with (from "Ask" on the Today page).
   const [chatDraft, setChatDraft] = useState("");
   const [quizPreset, setQuizPreset] = useState<QuizPreset | null>(null);
+  const [searchPreset, setSearchPreset] = useState<SearchPreset | null>(null);
+  // Text on its way into a chat box ("Ask in chat" in a right-click menu).
+  const [chatInsert, setChatInsert] = useState<ComposerInsert | null>(null);
+  const [dockInsert, setDockInsert] = useState<ComposerInsert | null>(null);
+  const insertSeq = useRef(0);
   const [dockConvId, setDockConvId] = useState<number | null>(null);
   const [dockKey, setDockKey] = useState(0);
   const [quickOpen, setQuickOpen] = useState(false);
   const [titleEdit, setTitleEdit] = useState<string | null>(null);
-  const [titleMenu, setTitleMenu] = useState(false);
-  const titleWrap = useRef<HTMLDivElement>(null);
-  useDismiss(titleMenu, () => setTitleMenu(false), [titleWrap]);
+  const { popup: translation, translate, close: closeTranslation } = useTranslationPopup();
 
   const refreshRecents = useCallback(() => {
     api
@@ -506,7 +497,7 @@ export function App() {
     if (window.innerWidth <= 900) setMobileNav(false);
   }, []);
 
-  const startQuiz = useCallback((request: { topic: string; course: string | null; documentIds?: number[]; origin?: string }) => {
+  const startQuiz = useCallback((request: QuizRequest) => {
     setQuizPreset({ key: Date.now(), ...request });
     setTab("quiz");
     if (window.innerWidth <= 900) setMobileNav(false);
@@ -551,12 +542,51 @@ export function App() {
     if (!window.confirm(`Delete “${convo?.title ?? "this chat"}”? This can't be undone.`)) return;
     await api.deleteConversation(id).catch(() => {});
     if (chatConvId === id) newChat();
-    if (dockConvId === id) {
-      setDockConvId(null);
-      setDockKey((k) => k + 1);
-    }
+    if (dockConvId === id) newDockChat();
     refreshRecents();
   };
+
+  const openDock = useCallback(() => {
+    // Give the notes column room: the outline hides while chat is open on smaller screens.
+    if (tab === "notes" && window.innerWidth < 1600) setTocOpen(false);
+    setDockOpen(true);
+  }, [tab]);
+  const toggleDock = () => (dockOpen ? setDockOpen(false) : openDock());
+
+  const newDockChat = (id: number | null = null) => {
+    setDockConvId(id);
+    setDockKey((k) => k + 1);
+  };
+  const openDockInFull = (id: number) => {
+    setDockOpen(false);
+    openChat(id);
+    // The chat continues in the full view; start the panel afresh so it can't
+    // act on an out-of-date copy later.
+    newDockChat();
+  };
+  /** The other way round: a chat from the sidebar, next to the notes. */
+  const openChatInPanel = (id: number) => {
+    if (chatConvId === id) {
+      setChatConvId(null);
+      setChatDraft("");
+      setChatKey((k) => k + 1);
+    }
+    if (dockConvId !== id) newDockChat(id);
+    if (tab === "chat") setTab("notes");
+    setDockOpen(true);
+    if (window.innerWidth <= 900) setMobileNav(false);
+  };
+
+  const toggleSidebar = () =>
+    setCollapsed((value) => {
+      writeBool("sc.sidebar.collapsed", !value);
+      return !value;
+    });
+  const toggleStudyTools = () =>
+    setStudyOpen((value) => {
+      writeBool("sc.sidebar.study", !value);
+      return !value;
+    });
 
   // Keyboard shortcuts: Ctrl/⌘+K quick open, Ctrl/⌘+Shift+O new chat.
   useEffect(() => {
@@ -585,15 +615,118 @@ export function App() {
   const vaultRoot = health?.vault_root ?? settings?.vault_root ?? null;
   const activeChat = tab === "chat" && chatConvId ? recents.find((c) => c.id === chatConvId) : undefined;
 
+  const appActions = useMemo<AppActions>(() => {
+    if (detached) return { vaultRoot, translate };
+    return {
+      vaultRoot,
+      translate,
+      openNote,
+      quiz: startQuiz,
+      search: (query) => {
+        setSearchPreset({ key: ++insertSeq.current, query });
+        setTab("search");
+        setQuickOpen(false);
+      },
+      ask: (text) => {
+        const insert = { key: ++insertSeq.current, text };
+        if (tab === "chat") setChatInsert(insert);
+        else {
+          openDock();
+          setDockInsert(insert);
+        }
+      },
+    };
+  }, [detached, vaultRoot, translate, openNote, startQuiz, openDock, tab]);
+
+  // --- Right-click menus ------------------------------------------------------
+
+  const reloadItem = {
+    label: "Reload",
+    icon: "refresh-cw",
+    hint: `${MOD}+R`,
+    run: () => window.location.reload(),
+  };
+  const sidebarItems: MenuItems = [
+    !isNarrow && {
+      label: collapsed ? "Expand sidebar" : "Collapse sidebar",
+      icon: "panel-left",
+      run: toggleSidebar,
+    },
+    { label: "Study tools", icon: "graduation-cap", checked: studyOpen, run: toggleStudyTools },
+  ];
+  const startItems: MenuItems = [
+    { label: "New chat", icon: "square-pen", hint: `${MOD}+Shift+O`, run: () => newChat() },
+    { label: "Search…", icon: "search", hint: `${MOD}+K`, run: () => setQuickOpen(true) },
+  ];
+  const settingsItem = { label: "Settings", icon: "settings", run: () => selectTab("settings") };
+  const pageItems = (): MenuItems =>
+    detached
+      ? [reloadItem]
+      : [
+          ...startItems,
+          "-",
+          tab === "notes" && {
+            label: "File tree",
+            icon: "folder",
+            checked: treeOpen,
+            run: () => setTreeOpen((o) => !o),
+          },
+          tab === "notes" && {
+            label: "Outline",
+            icon: "panel-right",
+            checked: tocOpen,
+            run: () => setTocOpen((o) => !o),
+          },
+          tab !== "chat" && { label: "Chat panel", icon: "message-circle", checked: dockOpen, run: toggleDock },
+          !isNarrow && { label: "Sidebar", icon: "panel-left", checked: !collapsed, run: toggleSidebar },
+          "-",
+          reloadItem,
+          settingsItem,
+        ];
+  /** Anything without a menu of its own: what's under the pointer, then the page. */
+  const onAnyContextMenu = (event: React.MouseEvent) => {
+    const { items, only } = contentItems(event, appActions);
+    const inModal = Boolean((event.target as Element).closest(MODALS));
+    openContextMenu(event, only || inModal ? items : [...items, "-", ...pageItems()]);
+  };
+
+  /** A saved chat, wherever it is listed (after "Open"). */
+  const chatItems = (id: number, rename?: () => void): MenuItems => [
+    { label: "Open in side panel", icon: "panel-right", run: () => openChatInPanel(id) },
+    "-",
+    rename && { label: "Rename", icon: "pencil", run: rename },
+    {
+      label: "Copy conversation",
+      icon: "copy",
+      run: () =>
+        report(api.conversation(id).then((chat) => copyText(conversationMarkdown(chat), "Conversation copied"))),
+    },
+    "-",
+    { label: "Delete", icon: "trash", danger: true, run: () => void deleteChat(id) },
+  ];
+
+  const titleItems = (chat: ConversationSummary) => chatItems(chat.id, () => setTitleEdit(chat.title));
+
+  const overlays = (
+    <>
+      <TranslationPopup popup={translation} onClose={closeTranslation} />
+      <ContextMenuHost />
+      <ToastHost />
+    </>
+  );
+
   if (detached) {
     return (
-      <div className="detached-shell">
-        <main className="main detached-main">
-          <Suspense fallback={<PageLoading />}>
-            <NotesPage path={notePath} tocOpen={false} treeOpen={false} detached />
-          </Suspense>
-        </main>
-      </div>
+      <AppActionsProvider value={appActions}>
+        <div className="detached-shell" onContextMenu={onAnyContextMenu}>
+          <main className="main detached-main">
+            <Suspense fallback={<PageLoading />}>
+              <NotesPage path={notePath} tocOpen={false} treeOpen={false} detached />
+            </Suspense>
+          </main>
+        </div>
+        {overlays}
+      </AppActionsProvider>
     );
   }
 
@@ -604,6 +737,13 @@ export function App() {
       className={`sb-item${tab === item.id ? " active" : ""}`}
       title={railOnly ? item.label : undefined}
       onClick={() => selectTab(item.id)}
+      onContextMenu={(event) =>
+        openContextMenu(event, [
+          { label: `Open ${item.label}`, icon: item.icon, run: () => selectTab(item.id) },
+          "-",
+          ...sidebarItems,
+        ])
+      }
     >
       <Icon name={item.icon} size={17} />
       <span className="sb-label">{item.label}</span>
@@ -614,11 +754,16 @@ export function App() {
   const shownNote = activeNotePath ?? notePath;
   const noteCrumbs = shownNote ? shownNote.replace(/\.md$/i, "").split("/") : [];
 
-
   return (
-    <div className="app-shell">
+    <AppActionsProvider value={appActions}>
+    <div className="app-shell" onContextMenu={onAnyContextMenu}>
       {mobileNav && <div className="sidebar-scrim" onClick={() => setMobileNav(false)} />}
-      <aside className={`sidebar${railOnly ? " collapsed" : ""}${mobileNav ? " mobile-open" : ""}`}>
+      <aside
+        className={`sidebar${railOnly ? " collapsed" : ""}${mobileNav ? " mobile-open" : ""}`}
+        onContextMenu={(event) =>
+          openContextMenu(event, [...startItems, "-", ...sidebarItems, "-", settingsItem])
+        }
+      >
         <div className="sb-head">
           <button type="button" className="sb-brand" onClick={() => newChat()} title="New chat">
             <BrandMark size={20} className="brand-mark" />
@@ -629,12 +774,7 @@ export function App() {
             className="icon-btn collapse-toggle"
             title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
             aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            onClick={() =>
-              setCollapsed((value) => {
-                writeBool("sc.sidebar.collapsed", !value);
-                return !value;
-              })
-            }
+            onClick={toggleSidebar}
           >
             <Icon name="panel-left" size={18} />
           </button>
@@ -667,12 +807,7 @@ export function App() {
           <button
             type="button"
             className={`sb-section${studyOpen ? "" : " closed"}`}
-            onClick={() =>
-              setStudyOpen((value) => {
-                writeBool("sc.sidebar.study", !value);
-                return !value;
-              })
-            }
+            onClick={toggleStudyTools}
           >
             Study tools <Icon name="chevron-down" size={13} />
           </button>
@@ -688,7 +823,10 @@ export function App() {
                   active={tab === "chat" && chatConvId === convo.id}
                   onOpen={() => openChat(convo.id)}
                   onRename={(title) => void renameChat(convo.id, title)}
-                  onDelete={() => void deleteChat(convo.id)}
+                  menuItems={(rename) => [
+                    { label: "Open", icon: "message-circle", run: () => openChat(convo.id) },
+                    ...chatItems(convo.id, rename),
+                  ]}
                 />
               ))}
               {!recents.length && <div className="sb-empty">Your chats will show up here.</div>}
@@ -757,40 +895,28 @@ export function App() {
                   }}
                 />
               ) : (
-                <div className="menu-wrap" ref={titleWrap}>
-                  <button type="button" className="header-title-btn" onClick={() => setTitleMenu((m) => !m)}>
-                    <span>{activeChat.title}</span>
-                    <Icon name="chevron-down" size={14} />
-                  </button>
-                  {titleMenu && (
-                    <div className="popover" style={{ left: 0, top: "calc(100% + 4px)", minWidth: 190 }}>
-                      <button
-                        type="button"
-                        className="popover-item"
-                        onClick={() => {
-                          setTitleMenu(false);
-                          setTitleEdit(activeChat.title);
-                        }}
-                      >
-                        <Icon name="pencil" size={15} /> Rename
-                      </button>
-                      <button
-                        type="button"
-                        className="popover-item danger"
-                        onClick={() => {
-                          setTitleMenu(false);
-                          void deleteChat(activeChat.id);
-                        }}
-                      >
-                        <Icon name="trash" size={15} /> Delete
-                      </button>
-                    </div>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  className="header-title-btn"
+                  aria-haspopup="menu"
+                  onClick={(event) =>
+                    openMenuBelow(event.currentTarget, titleItems(activeChat), "left")
+                  }
+                  onContextMenu={(event) => openContextMenu(event, titleItems(activeChat))}
+                >
+                  <span>{activeChat.title}</span>
+                  <Icon name="chevron-down" size={14} />
+                </button>
               )
             ) : null
           ) : (
-            <div className="crumb">
+            <div
+              className="crumb"
+              onContextMenu={(event) => {
+                if (tab !== "notes" || !shownNote) return;
+                openContextMenu(event, [...copyPathItems(shownNote), "-", ...systemItems(shownNote)]);
+              }}
+            >
               {tab === "notes" &&
                 (noteCrumbs.length ? (
                   noteCrumbs.map((part, index) => (
@@ -823,11 +949,7 @@ export function App() {
               className={`icon-btn ${dockOpen ? "active" : ""}`}
               title="Chat with your notes"
               aria-label="Toggle chat panel"
-              onClick={() => {
-                // Give the notes column room: the outline hides while chat is open on smaller screens.
-                if (!dockOpen && tab === "notes" && window.innerWidth < 1600) setTocOpen(false);
-                setDockOpen((o) => !o);
-              }}
+              onClick={toggleDock}
             >
               <Icon name="message-circle" size={17} />
             </button>
@@ -841,6 +963,8 @@ export function App() {
                 key={`main-${chatKey}`}
                 conversationId={chatConvId}
                 initialInput={chatDraft}
+                insert={chatInsert}
+                onInserted={() => setChatInsert(null)}
                 userName={appearance.name}
                 vaultRoot={vaultRoot}
                 onConversationCreated={(id) => setChatConvId(id)}
@@ -883,7 +1007,7 @@ export function App() {
               {tab === "wiki" && <WikiPage onOpenNote={openNote} />}
               {FRAMED.includes(tab) && (
                 <div className="page-frame">
-                  {tab === "search" && <SearchPage />}
+                  {tab === "search" && <SearchPage preset={searchPreset} />}
                   {tab === "generate" && <GeneratePage />}
                   {tab === "quiz" && <QuizPage preset={quizPreset} />}
                   {tab === "progress" && <ProgressPage />}
@@ -916,7 +1040,24 @@ export function App() {
             hidden={tab === "chat"}
           >
             {dockMounted && (
-              <div className="dock-inner" hidden={!dockOpen}>
+              <div
+                className="dock-inner"
+                hidden={!dockOpen}
+                onContextMenu={(event) => {
+                  const { items, only } = contentItems(event, appActions);
+                  openContextMenu(event, [
+                    ...items,
+                    "-",
+                    !only && { label: "New chat here", icon: "square-pen", run: () => newDockChat() },
+                    !only && dockConvId !== null && {
+                      label: "Open in full view",
+                      icon: "maximize",
+                      run: () => openDockInFull(dockConvId),
+                    },
+                    !only && { label: "Close chat panel", icon: "x", run: () => setDockOpen(false) },
+                  ]);
+                }}
+              >
                 <div className="dock-head">
                   <strong>Chat</strong>
                   <div className="grow" />
@@ -924,10 +1065,7 @@ export function App() {
                     type="button"
                     className="icon-btn"
                     title="New chat"
-                    onClick={() => {
-                      setDockConvId(null);
-                      setDockKey((k) => k + 1);
-                    }}
+                    onClick={() => newDockChat()}
                   >
                     <Icon name="square-pen" size={16} />
                   </button>
@@ -936,14 +1074,7 @@ export function App() {
                       type="button"
                       className="icon-btn"
                       title="Open in full view"
-                      onClick={() => {
-                        setDockOpen(false);
-                        openChat(dockConvId);
-                        // The chat continues in the full view; start the panel
-                        // afresh so it can't act on an out-of-date copy later.
-                        setDockConvId(null);
-                        setDockKey((k) => k + 1);
-                      }}
+                      onClick={() => openDockInFull(dockConvId)}
                     >
                       <Icon name="maximize" size={15} />
                     </button>
@@ -959,6 +1090,8 @@ export function App() {
                     conversationId={dockConvId}
                     vaultRoot={vaultRoot}
                     activeNote={dockNote}
+                    insert={dockInsert}
+                    onInserted={() => setDockInsert(null)}
                     onConversationCreated={(id) => setDockConvId(id)}
                     onActivity={refreshRecents}
                     onOpenNote={openNote}
@@ -978,8 +1111,11 @@ export function App() {
           onOpenNote={openNote}
           onOpenChat={openChat}
           onOpenTab={(next) => (next === "chat" ? newChat() : selectTab(next))}
+          chatItems={(id) => chatItems(id)}
         />
       )}
     </div>
+    {overlays}
+    </AppActionsProvider>
   );
 }

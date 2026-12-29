@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { api } from "../api";
+import { openContextMenu, type MenuItems } from "../contextMenu";
+import { contentItems, copyPathItems, revealItem, useAppActions } from "../menus";
 import { WikiForceGraph } from "../WikiForceGraph";
 import type {
   CourseSummary,
@@ -48,6 +50,7 @@ function scopeDepth(id: string): number {
 }
 
 export function WikiPage({ onOpenNote }: { onOpenNote: (path: string) => void }) {
+  const app = useAppActions();
   const [courses, setCourses] = useState<CourseSummary[]>([]);
   const [folders, setFolders] = useState<VaultScope[]>([]);
   const [selKey, setSelKey] = useState<string>("all");
@@ -197,6 +200,7 @@ export function WikiPage({ onOpenNote }: { onOpenNote: (path: string) => void })
         return (
           <span
             className="wikilink"
+            data-note-link={name}
             onClick={() => (target ? setSelectedPath(target) : onOpenNote(name))}
           >
             {children}
@@ -213,21 +217,44 @@ export function WikiPage({ onOpenNote }: { onOpenNote: (path: string) => void })
   );
 
   const selected = data?.pages.find((p) => p.path === selectedPath) ?? null;
-  const openLinkReview = async () => {
-    if (!selected) return;
-    const aliases = selected.title ? [selected.title] : [];
+  const openLinkReview = async (page: WikiPageInfo | null = selected) => {
+    if (!page) return;
+    const aliases = page.title ? [page.title] : [];
     setError(null);
     setLinkReviewLoading(true);
-    setLinkReviewTitle(selected.title);
+    setLinkReviewTitle(page.title);
     setLinkReviewAliases(aliases);
     try {
-      setLinkReview(await api.vaultBacklinkReview(selected.path, aliases));
+      setLinkReview(await api.vaultBacklinkReview(page.path, aliases));
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setLinkReviewLoading(false);
     }
   };
+
+  /** Right-click items for a page, in the list, the graph and its own text. */
+  const pageMenu = (page: WikiPageInfo): MenuItems => [
+    (page.path !== selectedPath || view === "graph") && {
+      label: "Open",
+      icon: "book",
+      run: () => {
+        setSelectedPath(page.path);
+        setView("pages");
+      },
+    },
+    { label: "Open in Notes", icon: "file-text", run: () => onOpenNote(page.path) },
+    {
+      label: "Link with AI",
+      icon: "sparkles",
+      disabled: linkReviewLoading,
+      run: () => void openLinkReview(page),
+    },
+    "-",
+    ...copyPathItems(page.path),
+    revealItem(page.path),
+  ];
+  const pageByPath = (path: string | undefined) => data?.pages.find((page) => page.path === path);
 
   const reviewAllLinks = async () => {
     setError(null);
@@ -409,6 +436,10 @@ export function WikiPage({ onOpenNote }: { onOpenNote: (path: string) => void })
               setSelectedPath(path);
               setView("pages");
             }}
+            pageMenu={(path) => {
+              const page = pageByPath(path);
+              return page ? pageMenu(page) : [];
+            }}
           />
         ) : (
           <p className="muted">No wiki pages yet — run a build first.</p>
@@ -432,6 +463,7 @@ export function WikiPage({ onOpenNote }: { onOpenNote: (path: string) => void })
                       key={page.path}
                       className={`wiki-item ${page.path === selectedPath ? "active" : ""}`}
                       onClick={() => setSelectedPath(page.path)}
+                      onContextMenu={(event) => openContextMenu(event, pageMenu(page))}
                       title={page.summary}
                     >
                       {page.title}
@@ -447,7 +479,26 @@ export function WikiPage({ onOpenNote }: { onOpenNote: (path: string) => void })
               </p>
             )}
           </aside>
-          <section className="wiki-content">
+          <section
+            className="wiki-content"
+            onContextMenu={(event) => {
+              if (!selected) return;
+              const { items, only } = contentItems(event, app);
+              const name = (event.target as Element).closest<HTMLElement>("[data-note-link]")?.dataset.noteLink;
+              const linked = name && pageByPath(titleMap[name.toLowerCase()]);
+              openContextMenu(event, [
+                ...items,
+                "-",
+                ...(linked
+                  ? pageMenu(linked)
+                  : name
+                    ? [{ label: "Open in Notes", icon: "file-text", run: () => onOpenNote(name) }]
+                    : only
+                      ? []
+                      : pageMenu(selected)),
+              ]);
+            }}
+          >
             {selected ? (
               <>
                 <div className="wiki-meta">
@@ -457,7 +508,7 @@ export function WikiPage({ onOpenNote }: { onOpenNote: (path: string) => void })
                     {selected.updated_at && <> · updated {selected.updated_at}</>}
                   </span>
                   <div className="grow" />
-                  <button onClick={openLinkReview} disabled={linkReviewLoading}>
+                  <button onClick={() => void openLinkReview()} disabled={linkReviewLoading}>
                     {linkReviewLoading ? "Reviewing..." : "Link with AI"}
                   </button>
                   <button onClick={() => onOpenNote(selected.path)}>Open in Notes</button>

@@ -6,9 +6,10 @@ import ReactMarkdown from "react-markdown";
 import type { Components } from "react-markdown";
 import { mdComponents, mdRehypePlugins, mdRemarkPlugins, stripFrontmatter, wikilinksToMd } from "../../markdown";
 import type { VaultNote } from "../../types";
+import type { NoteMenus } from "./noteMenus";
 import { basename, stripExt } from "./paths";
 import type { ViewMode } from "./TabBar";
-import type { SelectionTranslation } from "./TranslationLayer";
+import type { HoverTranslation } from "./TranslationLayer";
 import type { InlineNoteTranslation } from "./translation";
 
 // Reading a note needs none of these; the editors load on first use (and are
@@ -55,6 +56,7 @@ export function NotePane({
   onOpenBacklink,
   onClose,
   onNewSplitTab,
+  menus,
 }: {
   note: VaultNote;
   primary: boolean;
@@ -67,11 +69,12 @@ export function NotePane({
   components: Components;
   inlineTranslation: InlineNoteTranslation | null;
   editing: PaneEditing;
-  translation: SelectionTranslation;
+  translation: HoverTranslation;
   backlinksInDocument: boolean;
   onOpenBacklink: (path: string) => void;
   onClose?: () => void;
   onNewSplitTab: () => void;
+  menus: NoteMenus;
 }) {
   const activeInlineTranslation =
     primary && inlineTranslation?.path === note.path ? inlineTranslation : null;
@@ -82,7 +85,7 @@ export function NotePane({
   return (
     <div className="pane-group">
       {!primary && split !== "right" && (
-        <div className="pane-tabbar">
+        <div className="pane-tabbar" onContextMenu={(event) => menus.splitTab(event, note.path)}>
           <div className="pane-tab active">
             <span className="tab-label">{stripExt(basename(note.path))}</span>
             <button className="tab-close" title="Close split tab" onClick={onClose}>×</button>
@@ -93,6 +96,7 @@ export function NotePane({
       <section
         className={`note-pane ${align === "center" ? "reading-centered" : "reading-left"}`}
         data-note-drop-zone={primary ? "true" : undefined}
+        onContextMenu={(event) => menus.pane(event, note, primary)}
       >
         <div className="note-page" style={{ fontSize: `${readingZoom}%` }}>
         <div className="note-pane-heading">
@@ -144,7 +148,6 @@ export function NotePane({
               onKeyUp={(event) => {
                 if (!(event.ctrlKey || event.metaKey)) translation.clearHover();
               }}
-              onContextMenu={translation.onContextMenu}
             >
               <ReactMarkdown
                 remarkPlugins={mdRemarkPlugins}
@@ -163,6 +166,7 @@ export function NotePane({
                     className="linked-note"
                     key={backlink.path}
                     onClick={() => onOpenBacklink(backlink.path)}
+                    onContextMenu={(event) => menus.listed(event, backlink.path)}
                   >
                     {backlink.title}
                   </button>

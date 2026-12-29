@@ -1,0 +1,84 @@
+/* The shared right-click menu (contextMenu.tsx) and the short messages that
+   confirm its actions (toast.tsx). Above every page, dialog and popover. */
+
+.ctx-menu {
+  position: fixed;
+  z-index: 300;
+  min-width: 200px;
+  max-width: min(340px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  padding: 5px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-lg);
+  user-select: none;
+  animation: pop-in 0.11s var(--ease);
+}
+.ctx-menu:focus-visible { outline: none; }
+.ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 400;
+  text-align: left;
+}
+.ctx-item svg { flex-shrink: 0; color: var(--muted); }
+/* The pointer moves the focus, so there is only ever one highlighted item. */
+.ctx-item:hover:not(:disabled) { background: transparent; border-color: transparent; }
+.ctx-item:focus:not(:disabled), .ctx-item.open { background: var(--panel-2); outline: none; }
+.ctx-item:disabled { opacity: 0.42; cursor: default; }
+.ctx-item.danger, .ctx-item.danger svg { color: var(--danger); }
+.ctx-icon { display: grid; place-items: center; flex-shrink: 0; width: 15px; }
+.ctx-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-hint { flex-shrink: 0; padding-left: 14px; color: var(--muted); font-size: 11.5px; }
+.ctx-sep { height: 1px; margin: 4px 6px; background: var(--border); }
+
+/* The row whose menu is open stays marked, so it's clear what it acts on. */
+.tree-row[data-menu-open],
+.tab[data-menu-open],
+.sb-item[data-menu-open],
+.sb-recent[data-menu-open] .sb-item,
+.toc-item[data-menu-open],
+.newtab-result[data-menu-open],
+.popover-item[data-menu-open],
+.more-item[data-menu-open],
+.lecture-item[data-menu-open],
+.lecture-file-item[data-menu-open],
+.wiki-item[data-menu-open],
+.source-card[data-menu-open],
+tr[data-menu-open] {
+  background: var(--panel-2);
+}
+.sb-recent .sb-item-menu[data-menu-open] { opacity: 1; }
+
+.toast {
+  position: fixed;
+  z-index: 310;
+  left: 50%;
+  bottom: 28px;
+  max-width: min(480px, calc(100vw - 32px));
+  padding: 9px 15px;
+  transform: translateX(-50%);
+  background: var(--text);
+  color: var(--bg);
+  border-radius: 10px;
+  box-shadow: var(--shadow-lg);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ctx-menu { animation: none; }
+}

@@ -44,6 +44,15 @@ export function collectFolders(node: TreeNode, acc: string[] = []): string[] {
   return acc;
 }
 
+/** The tree entry at `path`, ignoring case like the file system does. */
+export function findNode(tree: TreeNode | null, path: string): TreeNode | null {
+  let node: TreeNode | null | undefined = tree;
+  for (const part of path.toLowerCase().split("/")) {
+    node = node?.children?.find((child) => child.name.toLowerCase() === part);
+  }
+  return node ?? null;
+}
+
 /** "A/B/c.md" -> ["A", "A/B"] */
 export function ancestorsOf(path: string): string[] {
   const parts = path.split("/");

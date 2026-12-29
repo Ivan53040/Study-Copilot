@@ -44,6 +44,8 @@ router = APIRouter(prefix="/vault", tags=["vault"])
 class NoteWrite(BaseModel):
     path: str
     content: str
+    # For a new note: answer 409 instead of writing over an existing one.
+    create: bool = False
 
 
 class FolderCreate(BaseModel):
@@ -188,9 +190,11 @@ def get_note_links(
 @router.put("/note")
 def put_note(req: NoteWrite, settings: Settings = Depends(get_settings)) -> dict:
     try:
-        return write_note(req.path, req.content, settings)
+        return write_note(req.path, req.content, settings, create=req.create)
     except PathSecurityError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except FileExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.post("/folder")
@@ -314,6 +318,8 @@ def post_reveal(req: PathReq, settings: Settings = Depends(get_settings)) -> dic
         return reveal_note(req.path, settings)
     except PathSecurityError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.post("/open-external")
@@ -322,6 +328,8 @@ def post_open(req: PathReq, settings: Settings = Depends(get_settings)) -> dict:
         return open_external(req.path, settings)
     except PathSecurityError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.post("/export-pdf")

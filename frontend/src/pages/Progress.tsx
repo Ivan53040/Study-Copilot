@@ -2,7 +2,9 @@ import { useState } from "react";
 import { api } from "../api";
 import type { ConceptProgress } from "../types";
 import type { VaultScope } from "../types";
+import { openContextMenu } from "../contextMenu";
 import { CoursePicker } from "../CoursePicker";
+import { topicItems, useAppActions } from "../menus";
 
 const STATUS_COLOR: Record<string, string> = {
   strong: "var(--good)",
@@ -26,6 +28,7 @@ function ConfidenceBar({ value, status }: { value: number; status: string }) {
 }
 
 export function ProgressPage() {
+  const app = useAppActions();
   const [scope, setScope] = useState<VaultScope | null>(null);
   const [rows, setRows] = useState<ConceptProgress[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -81,7 +84,7 @@ export function ProgressPage() {
             </thead>
             <tbody>
               {rows.map((c) => (
-                <tr key={c.concept_id}>
+                <tr key={c.concept_id} onContextMenu={(event) => openContextMenu(event, topicItems(c, app))}>
                   <td>{c.name}</td>
                   <td>
                     <div style={{ display: "flex", gap: 8, alignItems: "center" }}>

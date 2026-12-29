@@ -290,6 +290,12 @@ a live backend status dot and the active chat model.
   over notes, chats and pages), the note workspace, collapsible *Study tools*,
   and **Recents**, your saved conversations with rename and delete. Collapse it
   to an icon rail; under 900 px it becomes a drawer.
+- **Right-click** works everywhere and shows what fits the thing under the
+  pointer: files, folders, tabs, headings, links, chats, answers, sources,
+  lecture pages, wiki pages and graph nodes, study topics, and both note
+  editors. Selected text offers copy, translate, *Ask in chat*, source search
+  and *Quiz me on this*. Text boxes and pictures keep the browser's own menu,
+  and Shift + right-click opens that one anywhere.
 - On every other page a **chat side panel** (speech-bubble button, top right)
   keeps the conversation next to your notes; *Open in full view* moves it to
   the main chat. Next to an open note it answers from **that note** and the

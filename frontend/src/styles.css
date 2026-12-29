@@ -363,8 +363,6 @@ th { color: var(--muted); font-weight: 600; }
   padding: 4px;
 }
 .more-menu.text-size-menu { position: fixed; right: auto; }
-.context-menu { position: fixed; right: auto; top: auto; }
-.translation-context-menu { min-width: 245px; }
 .translation-tooltip {
   position: fixed;
   z-index: 180;
@@ -393,10 +391,10 @@ th { color: var(--muted); font-weight: 600; }
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
-.translation-popup-backdrop { z-index: 69; }
+.translation-popup-backdrop { z-index: 289; }
 .translation-popup {
   position: fixed;
-  z-index: 70;
+  z-index: 290;
   width: min(380px, calc(100vw - 16px));
   max-height: min(520px, calc(100vh - 16px));
   display: flex;
@@ -626,43 +624,7 @@ th { color: var(--muted); font-weight: 600; }
 }
 .rich-editor .rich-wikilink { color: var(--accent); border-bottom: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); }
 .rich-editor mark { padding: 0 2px; border-radius: 3px; background: color-mix(in srgb, var(--warn) 42%, transparent); color: var(--text); }
-.rich-editor-context-menu { width: 220px; }
-.rich-editor-context-menu .editor-context-submenu { max-height: 390px; overflow-y: auto; }
 .editor-menu-backdrop { position: fixed; inset: 0; z-index: 149; }
-.editor-context-menu,
-.editor-context-submenu {
-  position: fixed;
-  z-index: 150;
-  width: 215px;
-  padding: 5px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--panel);
-  box-shadow: var(--shadow-lg);
-}
-.editor-context-submenu {
-  position: absolute;
-  top: 60px;
-  left: calc(100% + 5px);
-  max-height: 360px;
-  overflow-y: auto;
-}
-.editor-menu-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  padding: 7px 9px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text);
-  text-align: left;
-  font-size: 13px;
-}
-.editor-menu-item:hover { background: var(--panel-2); }
-.editor-menu-item:disabled { color: var(--muted); opacity: 0.45; }
-.menu-arrow { color: var(--muted); font-size: 17px; }
 .document-backlinks { border-top: 1px solid var(--border); margin-top: 36px; padding-top: 18px; }
 .linked-note { display: block; width: 100%; margin: 3px 0; text-align: left; background: transparent; border: 0; color: var(--accent); }
 

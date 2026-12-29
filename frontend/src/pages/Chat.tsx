@@ -12,12 +12,16 @@ import ReactMarkdown from "react-markdown";
 import type { Components } from "react-markdown";
 import { mdComponents, mdRehypePlugins, mdRemarkPlugins } from "../markdown";
 import { api } from "../api";
+import { openContextMenu, type MenuItems } from "../contextMenu";
+import { contentItems, fileItems, toVaultRelative, useAppActions } from "../menus";
 import { ModelMenu, effectiveChoice, useModelChoice, useModelOptions } from "../models";
+import { copyText } from "../toast";
 import type {
   ChatRequestBody,
   ChatSource,
   ChatStreamEvent,
   Citation,
+  ConversationDetail,
   DocumentRow,
   StudySetItem,
   VaultScope,
@@ -57,6 +61,12 @@ export interface QuizFromAnswer {
   notePath?: string | null;
 }
 
+/** Text to add to the message box; a new key each time. */
+export interface ComposerInsert {
+  key: number;
+  text: string;
+}
+
 export interface ActiveNote {
   path: string;
   title: string;
@@ -79,6 +89,9 @@ export interface ChatPageProps {
   onQuiz?: (request: QuizFromAnswer) => void;
   /** Text to put in the composer when the chat opens. */
   initialInput?: string;
+  /** Text from elsewhere in the app ("Ask in chat") to add to the message box. */
+  insert?: ComposerInsert | null;
+  onInserted?: () => void;
   /** Show the upcoming-deadline / reviews-due nudge on the home screen. */
   showToday?: boolean;
 }
@@ -108,17 +121,16 @@ function greeting(name: string) {
   return `Good evening${who}`;
 }
 
-export function toVaultRelative(path: string, vaultRoot?: string | null): string | null {
-  if (!vaultRoot) return null;
-  const norm = (value: string) => value.replace(/\\/g, "/").replace(/\/+$/, "");
-  const root = norm(vaultRoot);
-  const full = norm(path);
-  if (full.toLowerCase().startsWith(root.toLowerCase() + "/")) return full.slice(root.length + 1);
-  return null;
-}
-
 function stripMarkers(text: string) {
   return text.replace(/\s?\[S\d+\]/g, "");
+}
+
+/** A saved chat as Markdown, to paste into a note. */
+export function conversationMarkdown(chat: ConversationDetail) {
+  const messages = chat.messages.map(
+    (message) => `**${message.role === "user" ? "You" : "Study Copilot"}:** ${stripMarkers(message.content).trim()}`,
+  );
+  return [`# ${chat.title}`, ...messages].join("\n\n");
 }
 
 const STOPPED_NOTE = "Stopped before the answer was finished.";
@@ -572,6 +584,7 @@ function AssistantTurn({
   const [hot, setHot] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [viewer, setViewer] = useState<SourceRef | null>(null);
+  const app = useAppActions();
   const refs = useMemo(() => sourceRefs(turn), [turn]);
   const byNum = useMemo(() => new Map(refs.map((ref) => [ref.num, ref])), [refs]);
 
@@ -586,6 +599,49 @@ function AssistantTurn({
     },
     [vaultRoot, onOpenNote],
   );
+  const onSourceMenu = useCallback(
+    (event: React.MouseEvent, ref: SourceRef) =>
+      openContextMenu(event, [
+        hasPageImage(ref.path, ref.documentId, ref.page) && {
+          label: `Show page ${ref.page}`,
+          icon: "file-text",
+          run: () => setViewer(ref),
+        },
+        ...fileItems(ref.path, app),
+        { label: "Copy title", icon: "copy", run: () => void copyText(ref.title) },
+      ]),
+    [app],
+  );
+  const copyAnswer = () => void copyText(stripMarkers(turn.content), "Answer copied");
+  /** The answer's own actions, below whatever was right-clicked in it. */
+  const onTurnMenu = (event: React.MouseEvent) => {
+    const { items, only } = contentItems(event, app);
+    const written = !turn.streaming && turn.content.trim().length > 0;
+    const actions: MenuItems = turn.failed
+      ? [turn.question && { label: "Try again", icon: "rotate-ccw", disabled: busy, run: () => onRetry(turn) }]
+      : [
+          written && { label: "Copy answer", icon: "copy", run: copyAnswer },
+          written && refs.length > 0 && {
+            label: "Copy answer with sources",
+            icon: "copy",
+            run: () =>
+              void copyText(
+                `${turn.content.trim()}\n\nSources:\n${refs
+                  .map((ref) => `[S${ref.num}] ${ref.title}${ref.meta ? ` (${ref.meta})` : ""}`)
+                  .join("\n")}`,
+                "Answer and sources copied",
+              ),
+          },
+          onRegenerate && { label: "Regenerate answer", icon: "rotate-ccw", disabled: busy, run: onRegenerate },
+          written && onQuiz && refs.length > 0 && {
+            label: "Quiz me on this answer",
+            icon: "graduation-cap",
+            run: onQuiz,
+          },
+        ];
+    // Nothing to offer (e.g. still searching): leave it to the page's menu.
+    if (only || actions.some(Boolean)) openContextMenu(event, only ? items : [...items, "-", ...actions]);
+  };
 
   const components = useMemo<Components>(
     () => ({
@@ -603,18 +659,19 @@ function AssistantTurn({
             onMouseEnter={() => setHot(num)}
             onMouseLeave={() => setHot(null)}
             onClick={() => ref && openSource(ref)}
+            onContextMenu={(event) => ref && onSourceMenu(event, ref)}
           >
             {num}
           </button>
         );
       },
     }),
-    [byNum, hot, openSource],
+    [byNum, hot, openSource, onSourceMenu],
   );
 
   if (turn.failed) {
     return (
-      <div className={`turn turn-assistant${isLast ? " last" : ""}`}>
+      <div className={`turn turn-assistant${isLast ? " last" : ""}`} onContextMenu={onTurnMenu}>
         <div className="turn-warning turn-error">
           <Icon name="alert-triangle" size={15} />
           <span>{turn.content}</span>
@@ -638,7 +695,10 @@ function AssistantTurn({
   );
   const showActions = !streaming && turn.content.trim().length > 0;
   return (
-    <div className={`turn turn-assistant${isLast ? " last" : ""}${streaming ? " streaming" : ""}`}>
+    <div
+      className={`turn turn-assistant${isLast ? " last" : ""}${streaming ? " streaming" : ""}`}
+      onContextMenu={onTurnMenu}
+    >
       <ThinkingDisclosure turn={turn} />
       {streaming && !visible && <PhaseLine turn={turn} />}
       {visible && (
@@ -659,6 +719,7 @@ function AssistantTurn({
               onMouseEnter={() => setHot(ref.num)}
               onMouseLeave={() => setHot(null)}
               onClick={() => openSource(ref)}
+              onContextMenu={(event) => onSourceMenu(event, ref)}
             >
               <span className="source-num">{ref.num}</span>
               <span className="source-title">{ref.title}</span>
@@ -741,6 +802,7 @@ function UserTurn({
   canEdit: boolean;
   onEdit: (text: string) => void;
 }) {
+  const app = useAppActions();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(turn.content);
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -787,8 +849,31 @@ function UserTurn({
       </div>
     );
   }
+  const startEdit = () => {
+    setDraft(turn.content);
+    setEditing(true);
+  };
+  const { openNote } = app;
+  const { notePath } = turn;
   return (
-    <div className="turn turn-user-wrap">
+    <div
+      className="turn turn-user-wrap"
+      onContextMenu={(event) => {
+        const { items, only } = contentItems(event, app);
+        openContextMenu(event, [
+          ...items,
+          "-",
+          !only && { label: "Copy message", icon: "copy", run: () => void copyText(turn.content, "Message copied") },
+          !only && canEdit && { label: "Edit message", icon: "pencil", run: startEdit },
+          !only && canEdit && { label: "Ask again", icon: "rotate-ccw", run: () => onEdit(turn.content) },
+          !only && notePath && openNote && {
+            label: `Open “${noteTitle(notePath)}”`,
+            icon: "file-text",
+            run: () => openNote(notePath),
+          },
+        ]);
+      }}
+    >
       {turn.notePath && (
         <div className="turn-note-chip" title={turn.notePath}>
           <Icon name="file-text" size={12} /> {noteTitle(turn.notePath)}
@@ -802,10 +887,7 @@ function UserTurn({
             className="icon-btn"
             title="Edit message"
             aria-label="Edit message"
-            onClick={() => {
-              setDraft(turn.content);
-              setEditing(true);
-            }}
+            onClick={startEdit}
           >
             <Icon name="pencil" size={14} />
           </button>
@@ -896,6 +978,8 @@ export function ChatPage({
   activeNote = null,
   onQuiz,
   initialInput = "",
+  insert = null,
+  onInserted,
   showToday = false,
 }: ChatPageProps) {
   const modelChoice = useModelChoice();
@@ -936,6 +1020,22 @@ export function ChatPage({
     el?.setSelectionRange(el.value.length, el.value.length);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // "Ask in chat": add the text under what is already typed and put the caret
+  // after it, ready for the question.
+  const lastInsert = useRef<number | null>(null);
+  useEffect(() => {
+    if (!insert || lastInsert.current === insert.key) return;
+    lastInsert.current = insert.key;
+    setInput((current) => (current.trim() ? `${current.trimEnd()}\n\n${insert.text}` : insert.text));
+    window.setTimeout(() => {
+      const el = textareaRef.current;
+      el?.focus();
+      el?.setSelectionRange(el.value.length, el.value.length);
+      if (el) el.scrollTop = el.scrollHeight;
+    }, 0);
+    onInserted?.();
+  }, [insert, onInserted]);
 
   // Load a saved conversation once, on mount. (The parent remounts this page via
   // `key` to switch conversations, so a newly created id must not reload it.)

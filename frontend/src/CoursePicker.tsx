@@ -122,7 +122,8 @@ export function CoursePicker({
               type="button"
               className={`course-option ${scope.id === value?.id ? "selected" : ""}`}
               key={scope.id}
-              onMouseDown={() => {
+              onMouseDown={(event) => {
+                if (event.button !== 0) return;
                 onChange(scope);
                 setQuery("");
                 setOpen(false);

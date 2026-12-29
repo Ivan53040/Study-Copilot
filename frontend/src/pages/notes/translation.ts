@@ -1,6 +1,6 @@
 // Translation helpers for reading view: Ctrl/⌘-hover a word for a tooltip,
 // right-click a selection for a popup. Pure functions and DOM lookups only;
-// the state lives in useSelectionTranslation (TranslationLayer.tsx).
+// the state lives in TranslationLayer.tsx.
 
 import type React from "react";
 
@@ -16,7 +16,6 @@ export type TranslationBubble = {
   x: number;
   y: number;
 };
-export type TranslationMenu = { text: string; x: number; y: number };
 export type InlineNoteTranslation = {
   path: string;
   title: string | null;
@@ -82,18 +81,6 @@ export function wordAtPoint(event: React.MouseEvent, container: HTMLElement): st
   while (end < text.length && isWord(text[end])) end++;
   const word = normalizeTranslationText(text.slice(start, end).replace(/^['-]+|['-]+$/g, ""));
   return /^[A-Za-z][A-Za-z'-]*$/.test(word) && word.length > 1 ? word : null;
-}
-
-/** The selected text, when the whole selection is inside `container`. */
-export function selectedTextIn(container: HTMLElement): string | null {
-  const selection = window.getSelection();
-  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return null;
-  const range = selection.getRangeAt(0);
-  const start = range.startContainer.parentElement;
-  const end = range.endContainer.parentElement;
-  if (!start || !end || !container.contains(start) || !container.contains(end)) return null;
-  const text = normalizeTranslationText(selection.toString());
-  return isTranslatableText(text) ? text : null;
 }
 
 // --- Whole-note (bilingual) translation helpers. Not wired into the UI at the

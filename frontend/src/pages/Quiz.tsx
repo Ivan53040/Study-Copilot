@@ -2,7 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { QuizResult, SubmitResult } from "../types";
 import { Warnings } from "../components";
+import { openContextMenu } from "../contextMenu";
 import { CoursePicker } from "../CoursePicker";
+import { contentItems, quoted, useAppActions } from "../menus";
+import { copyText } from "../toast";
 import type { VaultScope } from "../types";
 
 const OUTCOME_COLOR: Record<string, string> = {
@@ -23,6 +26,7 @@ export interface QuizPreset {
 }
 
 export function QuizPage({ preset = null }: { preset?: QuizPreset | null }) {
+  const app = useAppActions();
   const [scope, setScope] = useState<VaultScope | null>(null);
   const [week, setWeek] = useState("");
   const [topic, setTopic] = useState("");
@@ -172,7 +176,45 @@ export function QuizPage({ preset = null }: { preset?: QuizPreset | null }) {
           {quiz.questions.map((q, i) => {
             const r = resultFor(q.id);
             return (
-              <div className="result" key={q.id}>
+              <div
+                className="result"
+                key={q.id}
+                onContextMenu={(event) => {
+                  const { items, only } = contentItems(event, app);
+                  const { ask } = app;
+                  const question = [q.question, ...(q.options ?? []).map((option) => `- ${option}`)].join("\n");
+                  const marked =
+                    r && `${question}\n\nCorrect answer: ${r.correct_answer}${r.explanation ? `\n${r.explanation}` : ""}`;
+                  openContextMenu(
+                    event,
+                    only
+                      ? items
+                      : [
+                          {
+                            label: "Copy question",
+                            icon: "copy",
+                            run: () => void copyText(question, "Question copied"),
+                          },
+                          marked && {
+                            label: "Copy question and answer",
+                            icon: "copy",
+                            run: () => void copyText(marked, "Question and answer copied"),
+                          },
+                          // Only once it's marked: before that it would give the answer away.
+                          marked && ask && {
+                            label: "Explain the answer in chat",
+                            icon: "message-circle",
+                            run: () => ask(`${quoted(marked)}Explain why this is the correct answer.`),
+                          },
+                          !result && Boolean(answers[q.id]) && {
+                            label: "Clear my answer",
+                            icon: "x",
+                            run: () => setAnswers((a) => ({ ...a, [q.id]: "" })),
+                          },
+                        ],
+                  );
+                }}
+              >
                 <div className="meta" style={{ marginBottom: 6 }}>
                   <span>Q{i + 1}</span>
                   <span>·</span>

@@ -1,9 +1,13 @@
 import { useState } from "react";
 import { api } from "../api";
 import type { AnalyzeReport, PastPaperQuestion, VaultScope } from "../types";
+import { openContextMenu } from "../contextMenu";
 import { CoursePicker } from "../CoursePicker";
+import { contentItems, quoted, topicItems, useAppActions } from "../menus";
+import { copyText } from "../toast";
 
 export function PastPapersPage() {
+  const app = useAppActions();
   const [scope, setScope] = useState<VaultScope | null>(null);
   const [report, setReport] = useState<AnalyzeReport | null>(null);
   const [questions, setQuestions] = useState<PastPaperQuestion[]>([]);
@@ -65,7 +69,12 @@ export function PastPapersPage() {
             <thead><tr><th>Concept</th><th>Exam frequency</th></tr></thead>
             <tbody>
               {frequencyRows.map(([concept, count]) => (
-                <tr key={concept}><td>{concept}</td><td>{count}</td></tr>
+                <tr
+                  key={concept}
+                  onContextMenu={(event) =>
+                    openContextMenu(event, topicItems({ name: concept, course: scope?.course ?? null }, app))
+                  }
+                ><td>{concept}</td><td>{count}</td></tr>
               ))}
             </tbody>
           </table>
@@ -76,7 +85,37 @@ export function PastPapersPage() {
         <div style={{ marginTop: 18 }}>
           <div className="small muted" style={{ marginBottom: 8 }}>Extracted questions</div>
           {questions.slice(0, 30).map((question) => (
-            <div className="result" key={question.id}>
+            <div
+              className="result"
+              key={question.id}
+              onContextMenu={(event) => {
+                const { items, only } = contentItems(event, app);
+                const { ask, quiz } = app;
+                const { concept, text } = question;
+                openContextMenu(
+                  event,
+                  only
+                    ? items
+                    : [
+                        {
+                          label: "Copy question",
+                          icon: "copy",
+                          run: () => void copyText(text, "Question copied"),
+                        },
+                        ask && {
+                          label: "Ask in chat about this question",
+                          icon: "message-circle",
+                          run: () => ask(quoted(text)),
+                        },
+                        concept && quiz && {
+                          label: `Quiz me on ${concept}`,
+                          icon: "graduation-cap",
+                          run: () => quiz({ topic: concept, course: scope?.course ?? null }),
+                        },
+                      ],
+                );
+              }}
+            >
               <div className="meta">
                 <span>{question.concept}</span>
                 {question.marks != null && <span>· {question.marks} marks</span>}

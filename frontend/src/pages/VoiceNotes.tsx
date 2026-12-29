@@ -1,13 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { api } from "../api";
+import { openContextMenu } from "../contextMenu";
 import { Icon } from "../icons";
+import { contentItems, copyPathItems, revealItem, useAppActions } from "../menus";
 import { mdComponents, mdRehypePlugins, mdRemarkPlugins } from "../markdown";
+import { copyText } from "../toast";
 import type { VoiceNoteResult, VoiceNoteStatus } from "../types";
 
 type RecorderState = "idle" | "recording";
 
 export function VoiceNotesPage({ onOpenNote }: { onOpenNote: (path: string) => void }) {
+  const app = useAppActions();
   const [status, setStatus] = useState<VoiceNoteStatus | null>(null);
   const [source, setSource] = useState<{ blob: Blob; filename: string } | null>(null);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
@@ -260,7 +264,25 @@ export function VoiceNotesPage({ onOpenNote }: { onOpenNote: (path: string) => v
         </button>
       </section>
 
-      <section className="voice-output">
+      <section
+        className="voice-output"
+        onContextMenu={(event) => {
+          if (!result) return;
+          const { items, only } = contentItems(event, app);
+          const path = result.written ? result.target_path : null;
+          openContextMenu(event, [
+            ...items,
+            "-",
+            !only && {
+              label: "Copy whole note",
+              icon: "copy",
+              run: () => void copyText(result.markdown, "Note copied"),
+            },
+            !only && path && { label: "Open in Notes", icon: "file-text", run: () => onOpenNote(path) },
+            ...(path && !only ? [revealItem(path), "-" as const, ...copyPathItems(path)] : []),
+          ]);
+        }}
+      >
         {!result ? (
           <div className="empty-state">Transcribe audio, review the text, then generate notes.</div>
         ) : (

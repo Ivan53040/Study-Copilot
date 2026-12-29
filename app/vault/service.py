@@ -18,6 +18,7 @@ import subprocess
 import sys
 import threading
 import json
+import posixpath
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -546,12 +547,21 @@ def _prune_backups(backup_dir: Path, note_name: str, settings: Settings) -> None
 
 @_gated(notify=False)
 def write_note(
-    relpath: str, content: str, settings: Settings | None = None
+    relpath: str,
+    content: str,
+    settings: Settings | None = None,
+    *,
+    create: bool = False,
 ) -> dict:
+    """Save a note. ``create`` is for new notes: it never touches an existing file."""
     settings = settings or get_settings()
     root = _vault_root(settings)
     abs_path = assert_workspace_writable(root / relpath, settings)
     existed = abs_path.exists()
+    if create:
+        relpath = abs_path.relative_to(root).as_posix()  # "Week 1/../New.md" is "New.md"
+        if existed:
+            raise FileExistsError(f"Already exists: {relpath}")
 
     backup_path = None
     if settings.workspace.backup_on_edit and abs_path.exists():
@@ -586,8 +596,8 @@ def create_folder(relpath: str, settings: Settings | None = None) -> dict:
     return {"path": relpath, "created": True}
 
 
-def _rewrite_links_to(from_rel: str, to_rel: str, settings: Settings) -> int:
-    """Retarget every ``[[wikilink]]`` after a rename; returns notes changed.
+def _rewrite_links_to(from_rel: str, to_rel: str, settings: Settings) -> set[str]:
+    """Retarget every ``[[wikilink]]`` after a rename; returns the notes changed.
 
     Preserves ``#heading`` and ``|alias`` parts, and the ``!`` of embeds,
     because only the ``[[Name`` prefix is rewritten. Notes that are not
@@ -595,11 +605,11 @@ def _rewrite_links_to(from_rel: str, to_rel: str, settings: Settings) -> int:
     """
     old_stem, new_stem = Path(from_rel).stem, Path(to_rel).stem
     if old_stem == new_stem:
-        return 0
+        return set()
     pattern = re.compile(
         rf"\[\[\s*{re.escape(old_stem)}\s*(?=[\]#|])", re.IGNORECASE
     )
-    changed = 0
+    changed: set[str] = set()
     for path, rel in _iter_notes(settings):
         if rel == to_rel:
             continue
@@ -612,33 +622,169 @@ def _rewrite_links_to(from_rel: str, to_rel: str, settings: Settings) -> int:
             continue
         try:
             write_note(rel, new_text, settings)
-            changed += 1
+            changed.add(rel)
         except PathSecurityError:
             continue
     return changed
+
+
+def _split_ext(path: str) -> tuple[str, str]:
+    """A link target without its note extension, and that extension (or "")."""
+    name, ext = posixpath.splitext(path)
+    return (name, ext) if ext.lower() in NOTE_EXTS else (path, "")
+
+
+def _plan_path_links(
+    from_rel: str, to_rel: str, is_folder: bool, settings: Settings
+) -> dict[str, dict[str, str]]:
+    """New spellings for links with a path in them, when ``from_rel`` moves.
+
+    ``{note (at its new place): {link target: new target}}``. The app looks
+    ``[[Sub/Note]]`` up from the vault root first, then next to the note it is
+    written in, so either end of a link can move. Call this before the move.
+    (A bare ``[[Note]]`` is found by its name, wherever the note is.)
+    """
+    root = _vault_root(settings)
+    outlinks = _link_graph(settings)[1]
+    notes = {rel.lower() for rel in outlinks}
+    source, source_ext = _split_ext(from_rel)
+    target_name, target_ext = _split_ext(to_rel)
+
+    def moved(path: str) -> str:
+        """Where ``path`` (as spelled in a link) is after the move."""
+        if is_folder:
+            inside = path.lower().startswith(f"{from_rel.lower()}/")
+            return f"{to_rel}{path[len(from_rel):]}" if inside else path
+        name, ext = _split_ext(path)
+        if name.lower() != source.lower() or (ext and ext.lower() != source_ext.lower()):
+            return path
+        # Without an extension a link means the .md file.
+        if not ext and source_ext.lower() != ".md" and f"{name}.md".lower() in notes:
+            return path
+        return f"{target_name}{target_ext if ext or target_ext.lower() != '.md' else ''}"
+
+    def exists(path: str) -> bool:
+        if (path if _split_ext(path)[1] else f"{path}.md").lower() in notes:
+            return True
+        try:  # a lecture file or picture
+            return bool(posixpath.splitext(path)[1]) and (root / path).is_file()
+        except (OSError, ValueError):
+            return False
+
+    def respell(link: str, folder: str, new_folder: str) -> str:
+        """``link`` is written in a note in ``folder``, later in ``new_folder``."""
+        plain = link.removeprefix("./")
+        from_root = posixpath.normpath(plain)
+        beside = posixpath.normpath(posixpath.join(folder, plain))
+        in_vault = [path for path in (from_root, beside) if not path.startswith("..")]
+        if folder == new_folder and all(moved(path) == path for path in in_vault):
+            return link  # nothing it could open is moving
+        # The file it opens; else the one it would, if that is what moves.
+        opened = next((path for path in in_vault if exists(path)), None) or next(
+            (path for path in in_vault if moved(path) != path), None
+        )
+        if opened is None:
+            return link
+        place = moved(opened)
+        if opened == from_root:
+            return link if place == opened else place
+        near = posixpath.relpath(place, new_folder or ".")
+        if near == plain:
+            return link
+        if near.startswith("../"):
+            return near if plain.startswith("../") else place
+        # Next to the note it could be mistaken for another file with that
+        # name, or with that path from the vault root.
+        if "/" not in near or exists(near) or near.lower().startswith(f"{new_folder.lower()}/"):
+            return place
+        return f"./{near}" if link.startswith("./") else near
+
+    plan: dict[str, dict[str, str]] = {}
+    for rel, links in outlinks.items():
+        new_rel = to_rel if rel == from_rel else moved(rel)
+        folders = posixpath.dirname(rel), posixpath.dirname(new_rel)
+        for link in links:
+            link = link.removesuffix("\\")  # [[Note\|alias]] inside a table
+            if "/" not in link or link.startswith("/"):
+                continue
+            new_link = respell(link, *folders)
+            if new_link != link:
+                plan.setdefault(new_rel, {})[link] = new_link
+    return plan
+
+
+def _apply_path_links(plan: dict[str, dict[str, str]], settings: Settings) -> set[str]:
+    """Write the links from :func:`_plan_path_links`; returns the notes changed."""
+    pattern = re.compile(r"(\[\[\s*)([^\]|#]+?)(?=\s*\\?[\]|#])")
+    changed: set[str] = set()
+    for rel, links in plan.items():
+        try:
+            _, text = _read_note_file(rel, settings)
+            new_text = pattern.sub(lambda m: m[1] + links.get(m[2], m[2]), text)
+            if new_text != text:
+                write_note(rel, new_text, settings)
+                changed.add(rel)
+        except (OSError, PathSecurityError):
+            continue
+    return changed
+
+
+def _rename_folder(src: Path, from_rel: str, to_rel: str, settings: Settings) -> dict:
+    root = _vault_root(settings)
+    if not settings.workspace.allow_edit:
+        raise PathSecurityError("Editing is disabled.")
+    dst = (root / to_rel).resolve()
+    if not is_in_vault(dst, settings) or dst == root:
+        raise PathSecurityError(f"Folder not allowed: {to_rel}")
+    from_rel = src.relative_to(root).as_posix()
+    new_rel = dst.relative_to(root).as_posix()
+    # Any case: "studycopilot" is the same folder on Windows and macOS.
+    parts = f"{from_rel}/{new_rel}".lower().split("/")
+    if src == root or "studycopilot" in parts:
+        raise PathSecurityError("System folders cannot be moved or renamed.")
+    if dst.exists():
+        raise FileExistsError(f"Target already exists: {to_rel}")
+    if dst.is_relative_to(src):
+        raise PathSecurityError("A folder cannot be moved inside itself.")
+    plan = _plan_path_links(from_rel, new_rel, True, settings)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(src), str(dst))
+    links_updated = len(_apply_path_links(plan, settings))
+    logger.info(
+        "Moved folder %s -> %s (links updated in %d notes)", from_rel, new_rel, links_updated
+    )
+    return {"from": from_rel, "to": new_rel, "links_updated": links_updated}
 
 
 @_gated
 def rename_note(
     from_rel: str, to_rel: str, settings: Settings | None = None
 ) -> dict:
-    """Rename/move a note within the vault (text files only).
+    """Rename/move a note (text files only) or a folder within the vault.
 
     When the note's name changes, wikilinks across the vault are retargeted
-    to the new name (Obsidian's "update internal links" behavior).
+    to the new name (Obsidian's "update internal links" behavior); renaming a
+    folder does the same for links that spell out the folder.
     """
     settings = settings or get_settings()
     root = _vault_root(settings)
+    folder = assert_workspace_readable(root / from_rel, settings)
+    if folder.is_dir():
+        return _rename_folder(folder, from_rel, to_rel, settings)
     src = assert_workspace_writable(root / from_rel, settings)
     if not src.exists():
         raise FileNotFoundError(f"Note not found: {from_rel}")
     dst = assert_workspace_writable(root / to_rel, settings)
     if dst.exists():
         raise FileExistsError(f"Target already exists: {to_rel}")
+    old_rel = src.relative_to(root).as_posix()
+    new_rel = dst.relative_to(root).as_posix()
+    plan = _plan_path_links(old_rel, new_rel, False, settings)
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(src), str(dst))
-    new_rel = dst.relative_to(root).as_posix()
-    links_updated = _rewrite_links_to(from_rel, new_rel, settings)
+    links_updated = len(
+        _rewrite_links_to(from_rel, new_rel, settings) | _apply_path_links(plan, settings)
+    )
     logger.info(
         "Renamed note %s -> %s (links updated in %d notes)",
         from_rel,
@@ -652,7 +798,10 @@ def rename_note(
 def move_item(
     from_rel: str, to_folder: str, settings: Settings | None = None
 ) -> dict:
-    """Move a file or folder to another folder while preserving its name."""
+    """Move a file or folder to another folder while preserving its name.
+
+    Links with a path in them (``[[Folder/Note]]``) follow it.
+    """
     settings = settings or get_settings()
     if not settings.workspace.allow_edit:
         raise PathSecurityError("Editing is disabled.")
@@ -668,20 +817,16 @@ def move_item(
     dst = folder / src.name
     if dst.exists():
         raise FileExistsError(f"Target already exists: {dst.relative_to(root)}")
+    old_rel = src.relative_to(root).as_posix()
+    new_rel = dst.relative_to(root).as_posix()
     if src.is_dir():
-        try:
-            dst.relative_to(src)
-            raise PathSecurityError("A folder cannot be moved inside itself.")
-        except ValueError:
-            pass
-    elif src.suffix.lower() in NOTE_EXTS:
+        return _rename_folder(src, old_rel, new_rel, settings) | {"type": "folder"}
+    if src.suffix.lower() in NOTE_EXTS:
         assert_workspace_writable(src, settings)
+    plan = _plan_path_links(old_rel, new_rel, False, settings)
     shutil.move(str(src), str(dst))
-    return {
-        "from": from_rel,
-        "to": dst.relative_to(root).as_posix(),
-        "type": "folder" if dst.is_dir() else "file",
-    }
+    links_updated = len(_apply_path_links(plan, settings))
+    return {"from": from_rel, "to": new_rel, "type": "file", "links_updated": links_updated}
 
 
 @_gated
@@ -870,8 +1015,10 @@ def _open_in_os(path: Path, *, reveal: bool = False) -> None:
     """Open a file in its default app, or show it in Finder / Explorer / the file manager."""
     if sys.platform == "win32":
         if reveal:
-            # explorer often returns a non-zero exit even on success; don't check it.
-            subprocess.Popen(["explorer", f"/select,{path}"])
+            # One string, with only the path quoted: quoted as a list argument
+            # ("/select,C:\\a b"), explorer opens Documents for paths with spaces.
+            # It often returns a non-zero exit even on success; don't check it.
+            subprocess.Popen(f'explorer /select,"{path}"')
         else:
             os.startfile(str(path))  # noqa: S606 - desktop app, user-initiated
     elif sys.platform == "darwin":
@@ -880,25 +1027,32 @@ def _open_in_os(path: Path, *, reveal: bool = False) -> None:
         subprocess.Popen(["xdg-open", str(path.parent if reveal else path)])
 
 
+def _existing_source(path: str, settings: Settings) -> Path:
+    """A vault-relative path, or the absolute path of an indexed source
+    (lecture and past-paper folders can be outside the vault)."""
+    supplied = Path(path).expanduser()
+    vault_path = _vault_root(settings) / supplied  # an absolute path replaces the root
+    p = (
+        assert_readable(supplied, settings)
+        if supplied.is_absolute() and not is_in_vault(vault_path, settings)
+        else assert_workspace_readable(vault_path, settings)
+    )
+    if not p.exists():
+        raise FileNotFoundError(f"Source not found: {path}")
+    return p
+
+
 def reveal_note(relpath: str, settings: Settings | None = None) -> dict:
-    """Show the note in the OS file manager."""
+    """Show a note, folder or indexed source in the OS file manager."""
     settings = settings or get_settings()
-    p = assert_workspace_readable(_vault_root(settings) / relpath, settings)
-    _open_in_os(p, reveal=True)
+    _open_in_os(_existing_source(relpath, settings), reveal=True)
     return {"revealed": relpath}
 
 
 def open_external(relpath: str, settings: Settings | None = None) -> dict:
     """Open an approved vault or indexed external source in its default app."""
     settings = settings or get_settings()
-    supplied = Path(relpath).expanduser()
-    p = (
-        assert_readable(supplied, settings)
-        if supplied.is_absolute()
-        else assert_workspace_readable(_vault_root(settings) / supplied, settings)
-    )
-    if not p.exists():
-        raise FileNotFoundError(f"Source not found: {relpath}")
+    p = _existing_source(relpath, settings)
     _open_in_os(p)
     return {"opened": str(p)}
 

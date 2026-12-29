@@ -137,13 +137,13 @@ test("write: new note, autosave, history, rename, find, split, duplicate, delete
 
   // Tree context menu: duplicate, then delete the copy.
   await tree(page, "Welcome").click({ button: "right" });
-  await page.locator(".context-menu").getByRole("button", { name: "Duplicate note" }).click();
+  await page.getByRole("menuitem", { name: "Duplicate note" }).click();
   await expect(page.locator(".tab.active")).toContainText("Welcome copy");
   await expect(tree(page, "Welcome copy")).toBeVisible();
 
   page.once("dialog", (dialog) => void dialog.accept());
   await tree(page, "Welcome copy").click({ button: "right" });
-  await page.locator(".context-menu").getByRole("button", { name: "Delete file" }).click();
+  await page.getByRole("menuitem", { name: "Delete file" }).click();
   await expect(tree(page, "Welcome copy")).toHaveCount(0);
   await expect(page.locator(".tab", { hasText: "Welcome copy" })).toHaveCount(0);
 });
