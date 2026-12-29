@@ -18,6 +18,7 @@ import {
   type SimulationLinkDatum,
   type SimulationNodeDatum,
 } from "d3-force";
+import { openContextMenu, type MenuItems } from "./contextMenu";
 import type { WikiGraph, WikiGraphNode } from "./types";
 
 interface SimNode extends SimulationNodeDatum, WikiGraphNode {}
@@ -155,9 +156,12 @@ function Section({
 export function WikiForceGraph({
   graph,
   onOpenPage,
+  pageMenu,
 }: {
   graph: WikiGraph;
   onOpenPage: (path: string) => void;
+  /** Right-click items for a page. */
+  pageMenu: (path: string) => MenuItems;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -172,6 +176,30 @@ export function WikiForceGraph({
   const panRef = useRef<{ startX: number; startY: number; tx: number; ty: number } | null>(null);
   const drawRef = useRef<() => void>(() => {});
   const centeredRef = useRef(false);
+
+  /** Zoom and pan so every node is in view (the caller redraws). */
+  const fitView = () => {
+    const positioned = nodesRef.current.filter((n) => n.x != null && n.y != null);
+    if (!wrapRef.current || !positioned.length) return;
+    const xs = positioned.map((n) => n.x!);
+    const ys = positioned.map((n) => n.y!);
+    const minX = Math.min(...xs);
+    const maxX = Math.max(...xs);
+    const minY = Math.min(...ys);
+    const maxY = Math.max(...ys);
+    const { width, height } = wrapRef.current.getBoundingClientRect();
+    const padding = 48;
+    const scale = Math.min(
+      1,
+      (width - padding * 2) / Math.max(1, maxX - minX),
+      (height - padding * 2) / Math.max(1, maxY - minY),
+    );
+    transformRef.current = {
+      x: width / 2 - ((minX + maxX) / 2) * scale,
+      y: height / 2 - ((minY + maxY) / 2) * scale,
+      k: scale,
+    };
+  };
 
   const [search, setSearch] = useState("");
   const [opts, setOpts] = useState(savedOptions);
@@ -437,26 +465,8 @@ export function WikiForceGraph({
     }
     // Fit the settled graph into the viewport on first load. Large all-course
     // graphs can span several thousand world pixels even with a shared center.
-    if (!centeredRef.current && wrapRef.current && nodes.length > 0) {
-      const positioned = nodes.filter((n) => n.x != null && n.y != null);
-      const xs = positioned.map((n) => n.x!);
-      const ys = positioned.map((n) => n.y!);
-      const minX = Math.min(...xs);
-      const maxX = Math.max(...xs);
-      const minY = Math.min(...ys);
-      const maxY = Math.max(...ys);
-      const { width, height } = wrapRef.current.getBoundingClientRect();
-      const padding = 48;
-      const scale = Math.min(
-        1,
-        (width - padding * 2) / Math.max(1, maxX - minX),
-        (height - padding * 2) / Math.max(1, maxY - minY),
-      );
-      transformRef.current = {
-        x: width / 2 - ((minX + maxX) / 2) * scale,
-        y: height / 2 - ((minY + maxY) / 2) * scale,
-        k: scale,
-      };
+    if (!centeredRef.current && nodes.length > 0) {
+      fitView();
       centeredRef.current = true;
     }
     drawRef.current();
@@ -610,6 +620,31 @@ export function WikiForceGraph({
     if (node) onOpenPage(node.id);
   };
 
+  const onContextMenu = (e: React.MouseEvent) => {
+    const node = hitTest(e.clientX, e.clientY);
+    openContextMenu(
+      e,
+      node
+        ? pageMenu(node.id)
+        : [
+            {
+              label: "Zoom to fit",
+              icon: "maximize",
+              run: () => {
+                fitView();
+                drawRef.current();
+              },
+            },
+            {
+              label: "Graph settings",
+              icon: "sliders",
+              checked: panelOpen,
+              run: () => setPanelOpen(!panelOpen),
+            },
+          ],
+    );
+  };
+
   // Redraw on container resize.
   useEffect(() => {
     if (!wrapRef.current) return;
@@ -626,6 +661,7 @@ export function WikiForceGraph({
         ref={canvasRef}
         className="wiki-force-canvas"
         onPointerDown={onPointerDown}
+        onContextMenu={onContextMenu}
         onPointerMove={onPointerMove}
         onPointerUp={endPointer}
         onPointerLeave={endPointer}

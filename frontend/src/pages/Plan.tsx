@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { api } from "../api";
 import type { DailyPlan, VaultScope } from "../types";
+import { openContextMenu } from "../contextMenu";
 import { CoursePicker } from "../CoursePicker";
+import { topicItems, useAppActions } from "../menus";
 
 const STATUS_COLOR: Record<string, string> = {
   strong: "var(--good)",
@@ -11,6 +13,7 @@ const STATUS_COLOR: Record<string, string> = {
 };
 
 export function PlanPage() {
+  const app = useAppActions();
   const [scope, setScope] = useState<VaultScope | null>(null);
   const [minutes, setMinutes] = useState("60");
   const [examDate, setExamDate] = useState("");
@@ -92,7 +95,12 @@ export function PlanPage() {
                 <thead><tr><th>#</th><th>Concept</th><th>Time</th><th>Focus</th></tr></thead>
                 <tbody>
                   {plan.data.blocks.map((block, index) => (
-                    <tr key={block.concept_id}>
+                    <tr
+                      key={block.concept_id}
+                      onContextMenu={(event) =>
+                        openContextMenu(event, topicItems({ name: block.concept, course: plan.data.course }, app))
+                      }
+                    >
                       <td>{index + 1}</td>
                       <td><span style={{ color: STATUS_COLOR[block.status] }}>● </span>{block.concept}</td>
                       <td>{block.minutes} min</td>

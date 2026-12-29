@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api";
+import { openContextMenu } from "../contextMenu";
 import { Icon } from "../icons";
+import { explainPrompt, topicItems, useAppActions } from "../menus";
+import { copyText } from "../toast";
 import { useScopes } from "../CoursePicker";
 import type { Deadline, TodaySummary, TopicPriority } from "../types";
 import "../styles/today.css";
@@ -77,8 +80,9 @@ function TopicRow({
   onAsk?: () => void;
   quizLabel?: string;
 }) {
+  const app = useAppActions();
   return (
-    <div className="today-row">
+    <div className="today-row" onContextMenu={(event) => openContextMenu(event, topicItems(topic, app))}>
       <div className="today-row-main">
         <span className="today-row-title">{topic.name}</span>
         <span className="today-row-meta">
@@ -193,6 +197,7 @@ export function TodayPage({
   onAsk: (prompt: string) => void;
   onNavigate: (tab: string) => void;
 }) {
+  const app = useAppActions();
   const [summary, setSummary] = useState<TodaySummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [minutes, setMinutes] = useState(readMinutes);
@@ -228,8 +233,7 @@ export function TodayPage({
   };
 
   const quizTopic = (topic: TopicPriority) => onQuiz({ topic: topic.name, course: topic.course });
-  const askTopic = (topic: TopicPriority) =>
-    onAsk(`Explain ${topic.name}${topic.course ? ` (${topic.course})` : ""} and what I should know for the exam.`);
+  const askTopic = (topic: TopicPriority) => onAsk(explainPrompt(topic));
 
   const plan = summary?.plan;
   const nextExam = summary?.deadlines.find((item) => item.kind === "exam");
@@ -298,7 +302,28 @@ export function TodayPage({
           {summary && summary.deadlines.length > 0 ? (
             <ul className="deadline-list">
               {summary.deadlines.map((item) => (
-                <li key={item.id} className="deadline">
+                <li
+                  key={item.id}
+                  className="deadline"
+                  onContextMenu={(event) =>
+                    openContextMenu(event, [
+                      { label: "Add date…", icon: "plus", run: () => setAdding(true) },
+                      item.course && {
+                        label: `Show only ${item.course}`,
+                        icon: "book",
+                        disabled: course === item.course,
+                        run: () => setCourse(item.course!),
+                      },
+                      {
+                        label: "Copy",
+                        icon: "copy",
+                        run: () => void copyText(`${item.title} (${longDate(item.date)})`),
+                      },
+                      "-",
+                      { label: "Remove", icon: "trash", danger: true, run: () => void removeDeadline(item) },
+                    ])
+                  }
+                >
                   <span className={`countdown ${urgency(item.days_until)}`}>{countdown(item.days_until)}</span>
                   <span className="deadline-main">
                     <span className="deadline-title">{item.title}</span>
@@ -388,7 +413,13 @@ export function TodayPage({
           {plan && plan.blocks.length > 0 ? (
             <ol className="plan-blocks">
               {plan.blocks.map((block, index) => (
-                <li key={`${block.concept}-${index}`} className="plan-block">
+                <li
+                  key={`${block.concept}-${index}`}
+                  className="plan-block"
+                  onContextMenu={(event) =>
+                    openContextMenu(event, topicItems({ name: block.concept, course: plan.course }, app))
+                  }
+                >
                   <span className="plan-minutes">{block.minutes} min</span>
                   <span className="plan-main">
                     <span className="plan-concept">{block.concept}</span>

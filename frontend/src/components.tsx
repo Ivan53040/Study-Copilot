@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { api } from "./api";
+import { openContextMenu } from "./contextMenu";
 import { Icon } from "./icons";
+import { fileItems, useAppActions } from "./menus";
+import { copyImage } from "./toast";
 import type { Citation } from "./types";
 
 export const TRUST_LABEL: Record<number, string> = {
@@ -55,6 +58,16 @@ export function SourcePageViewer({
         aria-modal="true"
         aria-label={`${title}, page ${page}`}
         onClick={(event) => event.stopPropagation()}
+        onContextMenu={(event) =>
+          openContextMenu(event, [
+            {
+              label: "Copy page as image",
+              icon: "copy",
+              run: () => void copyImage(api.sourcePageUrl(documentId, page)),
+            },
+            { label: "Close page", icon: "x", hint: "Esc", run: onClose },
+          ])
+        }
       >
         <header className="lecture-viewer-toolbar">
           <div className="lecture-viewer-title"><span>{title} · Page {page}</span></div>
@@ -76,11 +89,20 @@ export function SourcePageViewer({
 }
 
 export function CitationLine({ cite }: { cite: Citation }) {
+  const app = useAppActions();
   const [showPage, setShowPage] = useState(false);
   const wk = cite.week != null ? ` · Week ${cite.week}` : "";
   const hasPage = hasPageImage(cite.path, cite.document_id, cite.page_number);
   return (
-    <div className="cite">
+    <div
+      className="cite"
+      onContextMenu={(event) =>
+        openContextMenu(event, [
+          hasPage && { label: `Show page ${cite.page_number}`, icon: "file-text", run: () => setShowPage(true) },
+          ...fileItems(cite.path, app),
+        ])
+      }
+    >
       {hasPage ? (
         <button type="button" className="citation-page-link" onClick={() => setShowPage(true)}>
           {cite.link}

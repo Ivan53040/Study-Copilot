@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api";
+import { openContextMenu } from "../contextMenu";
 import { Icon } from "../icons";
+import { contentItems, fileItems, quoted, useAppActions } from "../menus";
+import { copyImage, copyText } from "../toast";
 import type {
   AppSettings,
   LectureDocument,
@@ -10,6 +13,7 @@ import type {
 } from "../types";
 
 export function LecturesPage() {
+  const app = useAppActions();
   const [documents, setDocuments] = useState<LectureDocument[]>([]);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [selectedCourse, setSelectedCourse] = useState<string | null>(null);
@@ -106,14 +110,14 @@ export function LecturesPage() {
     }
   };
 
-  const runTransformation = async () => {
-    if (!selected || !templateId) return;
+  const runTransformation = async (documentId = selected?.id, template = templateId) => {
+    if (!documentId || !template) return;
     setMessage("");
     try {
       const result = await api.runTransformation({
-        template_id: templateId,
+        template_id: template,
         target_kind: "document",
-        target_ref: String(selected.id),
+        target_ref: String(documentId),
       });
       setMessage(`Transformation queued as job #${result.job.id}.`);
     } catch (error) {
@@ -270,6 +274,26 @@ export function LecturesPage() {
               key={course}
               className={`lecture-item ${selectedCourse === course ? "active" : ""}`}
               onClick={() => selectCourse(course)}
+              onContextMenu={(event) => {
+                const { quiz } = app;
+                openContextMenu(event, [
+                  { label: "Show files", icon: "book", run: () => selectCourse(course) },
+                  quiz && {
+                    label: "Quiz me on these files",
+                    icon: "graduation-cap",
+                    run: () =>
+                      quiz({
+                        topic: course,
+                        course: docs[0]?.course ?? null,
+                        documentIds: docs.map((doc) => doc.id),
+                        origin: `Quiz on the lecture files of ${course}.`,
+                      }),
+                  },
+                  "-",
+                  { label: "Copy name", icon: "copy", run: () => void copyText(course) },
+                  { label: "Scan folder", icon: "refresh-cw", disabled: busy, run: () => void scanFolder() },
+                ]);
+              }}
             >
               <Icon name="book" size={15} />
               <span>
@@ -301,6 +325,35 @@ export function LecturesPage() {
                     title="Double-click to open document viewer"
                     onClick={() => selectFile(doc)}
                     onDoubleClick={() => void openViewer(doc)}
+                    onContextMenu={(event) => {
+                      const { quiz } = app;
+                      openContextMenu(event, [
+                        { label: "Show text", icon: "file-text", run: () => selectFile(doc) },
+                        { label: "View pages", icon: "layers", run: () => void openViewer(doc) },
+                        "-",
+                        ...fileItems(doc.path, app),
+                        "-",
+                        quiz && {
+                          label: "Quiz me on this file",
+                          icon: "graduation-cap",
+                          run: () =>
+                            quiz({
+                              topic: doc.title,
+                              course: doc.course,
+                              documentIds: [doc.id],
+                              origin: `Quiz on “${doc.title}”.`,
+                            }),
+                        },
+                        {
+                          label: "Transform with",
+                          icon: "sparkles",
+                          items: templates.map((template) => ({
+                            label: template.name,
+                            run: () => void runTransformation(doc.id, template.id),
+                          })),
+                        },
+                      ]);
+                    }}
                   >
                     <Icon name={doc.extension === ".pdf" ? "file-text" : "layers"} size={14} />
                     <span className="lecture-file-title">{doc.title}</span>
@@ -322,7 +375,7 @@ export function LecturesPage() {
                         </option>
                       ))}
                     </select>
-                    <button className="small" onClick={runTransformation} disabled={!templateId}>
+                    <button className="small" onClick={() => void runTransformation()} disabled={!templateId}>
                       Transform
                     </button>
                     <button className="small" onClick={() => api.vaultOpenExternal(selected.path)}>
@@ -330,7 +383,27 @@ export function LecturesPage() {
                     </button>
                   </div>
                   {selected.sections.map((section, i) => (
-                    <article key={`${section.page}-${i}`}>
+                    <article
+                      key={`${section.page}-${i}`}
+                      onContextMenu={(event) => {
+                        const { items, only } = contentItems(event, app);
+                        const { ask } = app;
+                        openContextMenu(event, [
+                          ...items,
+                          "-",
+                          !only && {
+                            label: "Copy this section",
+                            icon: "copy",
+                            run: () => void copyText(section.content, "Section copied"),
+                          },
+                          !only && ask && {
+                            label: "Ask in chat about this section",
+                            icon: "message-circle",
+                            run: () => ask(quoted(section.content)),
+                          },
+                        ]);
+                      }}
+                    >
                       <h3>{section.heading || (section.page ? `Page / slide ${section.page}` : `Section ${i + 1}`)}</h3>
                       <p>{section.content}</p>
                     </article>
@@ -355,11 +428,51 @@ export function LecturesPage() {
         </section>
       </div>
       {(viewer || viewerBusy || viewerError) && (
-        <div className="lecture-viewer-backdrop" onMouseDown={closeViewer}>
+        <div
+          className="lecture-viewer-backdrop"
+          onMouseDown={(event) => event.button === 0 && closeViewer()}
+        >
           <section
             className="lecture-viewer"
             onMouseDown={(event) => event.stopPropagation()}
             aria-label="Lecture document viewer"
+            onContextMenu={(event) =>
+              openContextMenu(event, [
+                viewer && {
+                  label: "Next page",
+                  icon: "chevron-right",
+                  hint: "→",
+                  disabled: viewerPage >= viewer.pages,
+                  run: () => setViewerPage(viewerPage + 1),
+                },
+                viewer && {
+                  label: "Previous page",
+                  icon: "chevron-left",
+                  hint: "←",
+                  disabled: viewerPage <= 1,
+                  run: () => setViewerPage(viewerPage - 1),
+                },
+                "-",
+                viewer && {
+                  label: "Zoom",
+                  icon: "search",
+                  items: [0.6, 0.8, 1, 1.3, 1.6, 2].map((zoom) => ({
+                    label: `${Math.round(zoom * 100)}%`,
+                    checked: Math.abs(viewerZoom - zoom) < 0.01,
+                    run: () => setViewerZoom(zoom),
+                  })),
+                },
+                viewer && {
+                  label: "Copy page as image",
+                  icon: "copy",
+                  run: () => void copyImage(api.lectureViewerPageUrl(viewer.id, viewerPage, 2)),
+                },
+                "-",
+                ...(viewerPath ? fileItems(viewerPath, app) : []),
+                "-",
+                { label: "Close viewer", icon: "x", hint: "Esc", run: closeViewer },
+              ])
+            }
           >
             <header className="lecture-viewer-toolbar">
               <div className="lecture-viewer-title">
