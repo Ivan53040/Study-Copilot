@@ -44,6 +44,8 @@ router = APIRouter(prefix="/vault", tags=["vault"])
 class NoteWrite(BaseModel):
     path: str
     content: str
+    # For a new note: answer 409 instead of writing over an existing one.
+    create: bool = False
 
 
 class FolderCreate(BaseModel):
@@ -188,9 +190,11 @@ def get_note_links(
 @router.put("/note")
 def put_note(req: NoteWrite, settings: Settings = Depends(get_settings)) -> dict:
     try:
-        return write_note(req.path, req.content, settings)
+        return write_note(req.path, req.content, settings, create=req.create)
     except PathSecurityError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except FileExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.post("/folder")

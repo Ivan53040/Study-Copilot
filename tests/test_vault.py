@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from app.security.paths import PathSecurityError
@@ -201,6 +203,41 @@ def test_move_file_and_folder(vault):
     assert (vault.vault.root / "Destination" / "Loose" / "asset.pdf").exists()
 
 
+def test_move_keeps_links_that_spell_out_the_folder(vault):
+    root = vault.vault.root
+    create_folder("Archive", vault)
+    write_note("Week 1/Topic.md", "# Topic\n", vault)
+    write_note("Week 1/Topic 2.md", "# Topic 2\n", vault)
+    write_note("Index.md", "[[Week 1/Topic|t]] [[week 1/Topic.md#Part]] [[Week 1/Topic 2]] [[Topic]]\n", vault)
+
+    moved = move_item("Week 1/Topic.md", "Archive", vault)
+    assert moved == {"from": "Week 1/Topic.md", "to": "Archive/Topic.md", "type": "file", "links_updated": 1}
+    assert (root / "Index.md").read_text(encoding="utf-8") == (
+        "[[Archive/Topic|t]] [[Archive/Topic.md#Part]] [[Week 1/Topic 2]] [[Topic]]\n"
+    )
+
+    moved = move_item("Week 1", "Archive", vault)
+    assert (moved["to"], moved["type"], moved["links_updated"]) == ("Archive/Week 1", "folder", 1)
+    assert "[[Archive/Week 1/Topic 2]]" in (root / "Index.md").read_text(encoding="utf-8")
+
+    renamed = rename_note("Archive/Topic.md", "Archive/Theme.md", vault)
+    assert renamed["links_updated"] >= 1
+    assert (root / "Index.md").read_text(encoding="utf-8").startswith(
+        "[[Archive/Theme|t]] [[Archive/Theme.md#Part]] [[Archive/Week 1/Topic 2]] [[Theme]]"
+    )
+
+
+def test_a_new_note_never_replaces_an_existing_one(vault):
+    root = vault.vault.root
+    create_folder("Week 1", vault)
+    before = (root / "A.md").read_text(encoding="utf-8")
+    for path in ("A.md", "Week 1/../A.md", "Week 1/..\\A.md" if os.name == "nt" else "A.md"):
+        with pytest.raises(FileExistsError):
+            write_note(path, "# empty\n", vault, create=True)
+    assert (root / "A.md").read_text(encoding="utf-8") == before
+    assert write_note("Week 1/../New.md", "# New\n", vault, create=True)["path"] == "New.md"
+
+
 def test_import_external_file_and_folder(vault, tmp_path):
     source_file = tmp_path / "lecture.pdf"
     source_file.write_bytes(b"lecture")
@@ -299,6 +336,8 @@ def test_rename_folder_refuses_unsafe_targets(vault):
         ("Loose", "Loose/inside"),
         ("Loose", "StudyCopilot/Loose"),
         ("StudyCopilot", "Mine"),
+        ("studycopilot", "Mine"),
+        ("Loose", "studycopilot/Loose"),
         ("", "Everything"),
     ]:
         with pytest.raises(PathSecurityError):

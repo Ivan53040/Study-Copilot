@@ -546,12 +546,21 @@ def _prune_backups(backup_dir: Path, note_name: str, settings: Settings) -> None
 
 @_gated(notify=False)
 def write_note(
-    relpath: str, content: str, settings: Settings | None = None
+    relpath: str,
+    content: str,
+    settings: Settings | None = None,
+    *,
+    create: bool = False,
 ) -> dict:
+    """Save a note. ``create`` is for new notes: it never touches an existing file."""
     settings = settings or get_settings()
     root = _vault_root(settings)
     abs_path = assert_workspace_writable(root / relpath, settings)
     existed = abs_path.exists()
+    if create:
+        relpath = abs_path.relative_to(root).as_posix()  # "Week 1/../New.md" is "New.md"
+        if existed:
+            raise FileExistsError(f"Already exists: {relpath}")
 
     backup_path = None
     if settings.workspace.backup_on_edit and abs_path.exists():
@@ -618,22 +627,56 @@ def _rewrite_links_to(from_rel: str, to_rel: str, settings: Settings) -> int:
     return changed
 
 
-def _rewrite_folder_links(
-    notes: list[str], from_rel: str, to_rel: str, settings: Settings
-) -> int:
-    """Retarget ``[[Folder/Note]]`` path links after a folder rename.
+def _link_name(path: str) -> str:
+    """How a link spells a note: without its extension."""
+    return re.sub(r"\.(?:md|markdown|txt)$", "", path, flags=re.IGNORECASE)
 
-    ``notes`` are the ones that used such a link before the move, so only they
-    are read; the ones inside the folder have moved with it.
+
+def _path_linkers(from_rel: str, is_folder: bool, settings: Settings) -> list[str]:
+    """Notes with a ``[[Folder/Note]]`` link into this folder, or to this note.
+
+    Call it before the move: afterwards the link graph has the new places.
     """
-    pattern = re.compile(rf"(\[\[\s*){re.escape(from_rel)}/", re.IGNORECASE)
+    name = _link_name(from_rel).lower()
+    if not is_folder and "/" not in name:
+        return []  # a bare [[Note]] is found by its name wherever it is
+
+    def points_here(target: str) -> bool:
+        target = re.split(r"[#|]", target, maxsplit=1)[0].strip().lower()
+        if is_folder:
+            return target.startswith(f"{from_rel.lower()}/")
+        return _link_name(target) == name
+
+    return [
+        rel
+        for rel, targets in _link_graph(settings)[1].items()
+        if any(points_here(target) for target in targets)
+    ]
+
+
+def _rewrite_path_links(
+    notes: list[str], from_rel: str, to_rel: str, is_folder: bool, settings: Settings
+) -> int:
+    """Retarget ``[[Folder/Note]]`` path links after a rename or move.
+
+    ``notes`` come from :func:`_path_linkers`, so only they are read; the ones
+    that were moved themselves are read at their new place.
+    """
+    if is_folder:
+        old, new, end = f"{from_rel}/", f"{to_rel}/", ""
+    else:
+        old, new = _link_name(from_rel), _link_name(to_rel)
+        end = r"(?=(?:\.(?:md|markdown|txt))?\s*[\]#|])"
+    pattern = re.compile(rf"(\[\[\s*){re.escape(old)}{end}", re.IGNORECASE)
     changed = 0
     for rel in notes:
-        if rel.startswith(f"{from_rel}/"):
+        if rel == from_rel:
+            rel = to_rel
+        elif rel.startswith(f"{from_rel}/"):
             rel = f"{to_rel}{rel[len(from_rel):]}"
         try:
             _, text = _read_note_file(rel, settings)
-            new_text, hits = pattern.subn(lambda m: f"{m.group(1)}{to_rel}/", text)
+            new_text, hits = pattern.subn(lambda m: f"{m.group(1)}{new}", text)
             if hits:
                 write_note(rel, new_text, settings)
                 changed += 1
@@ -651,23 +694,20 @@ def _rename_folder(src: Path, from_rel: str, to_rel: str, settings: Settings) ->
         raise PathSecurityError(f"Folder not allowed: {to_rel}")
     from_rel = src.relative_to(root).as_posix()
     new_rel = dst.relative_to(root).as_posix()
-    if src == root or "StudyCopilot" in (*Path(from_rel).parts, *Path(new_rel).parts):
-        raise PathSecurityError("System folders cannot be renamed.")
+    # Any case: "studycopilot" is the same folder on Windows and macOS.
+    parts = f"{from_rel}/{new_rel}".lower().split("/")
+    if src == root or "studycopilot" in parts:
+        raise PathSecurityError("System folders cannot be moved or renamed.")
     if dst.exists():
         raise FileExistsError(f"Target already exists: {to_rel}")
     if dst.is_relative_to(src):
         raise PathSecurityError("A folder cannot be moved inside itself.")
-    prefix = f"{from_rel}/".lower()
-    linking = [
-        rel
-        for rel, targets in _link_graph(settings)[1].items()
-        if any(target.strip().lower().startswith(prefix) for target in targets)
-    ]
+    linking = _path_linkers(from_rel, True, settings)
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(src), str(dst))
-    links_updated = _rewrite_folder_links(linking, from_rel, new_rel, settings)
+    links_updated = _rewrite_path_links(linking, from_rel, new_rel, True, settings)
     logger.info(
-        "Renamed folder %s -> %s (links updated in %d notes)", from_rel, new_rel, links_updated
+        "Moved folder %s -> %s (links updated in %d notes)", from_rel, new_rel, links_updated
     )
     return {"from": from_rel, "to": new_rel, "links_updated": links_updated}
 
@@ -693,10 +733,13 @@ def rename_note(
     dst = assert_workspace_writable(root / to_rel, settings)
     if dst.exists():
         raise FileExistsError(f"Target already exists: {to_rel}")
+    old_rel = src.relative_to(root).as_posix()
+    linking = _path_linkers(old_rel, False, settings)
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(src), str(dst))
     new_rel = dst.relative_to(root).as_posix()
     links_updated = _rewrite_links_to(from_rel, new_rel, settings)
+    links_updated += _rewrite_path_links(linking, old_rel, new_rel, False, settings)
     logger.info(
         "Renamed note %s -> %s (links updated in %d notes)",
         from_rel,
@@ -710,7 +753,10 @@ def rename_note(
 def move_item(
     from_rel: str, to_folder: str, settings: Settings | None = None
 ) -> dict:
-    """Move a file or folder to another folder while preserving its name."""
+    """Move a file or folder to another folder while preserving its name.
+
+    Links that spell out the old folder (``[[Folder/Note]]``) follow it.
+    """
     settings = settings or get_settings()
     if not settings.workspace.allow_edit:
         raise PathSecurityError("Editing is disabled.")
@@ -726,20 +772,17 @@ def move_item(
     dst = folder / src.name
     if dst.exists():
         raise FileExistsError(f"Target already exists: {dst.relative_to(root)}")
+    old_rel = src.relative_to(root).as_posix()
+    new_rel = dst.relative_to(root).as_posix()
     if src.is_dir():
-        try:
-            dst.relative_to(src)
-            raise PathSecurityError("A folder cannot be moved inside itself.")
-        except ValueError:
-            pass
-    elif src.suffix.lower() in NOTE_EXTS:
+        return _rename_folder(src, old_rel, new_rel, settings) | {"type": "folder"}
+    linking: list[str] = []
+    if src.suffix.lower() in NOTE_EXTS:
         assert_workspace_writable(src, settings)
+        linking = _path_linkers(old_rel, False, settings)
     shutil.move(str(src), str(dst))
-    return {
-        "from": from_rel,
-        "to": dst.relative_to(root).as_posix(),
-        "type": "folder" if dst.is_dir() else "file",
-    }
+    links_updated = _rewrite_path_links(linking, old_rel, new_rel, False, settings)
+    return {"from": from_rel, "to": new_rel, "type": "file", "links_updated": links_updated}
 
 
 @_gated
