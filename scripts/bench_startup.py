@@ -36,6 +36,7 @@ from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 PORT = 18767
+BEACON_PORT = 18768  # fixed, so a page cached by an earlier run still reports here
 POWERSHELL = Path(os.environ["SystemRoot"], "System32/WindowsPowerShell/v1.0/powershell.exe")
 
 # Added to the sandbox's index.html only. setTimeout (not just
@@ -109,7 +110,7 @@ def _build_fixture(work: Path) -> Path:
     return fixture
 
 
-def _build_sandbox(work: Path, fixture: Path, source: Path, index: int, beacon_port: int) -> Path:
+def _build_sandbox(work: Path, fixture: Path, source: Path, index: int) -> Path:
     """A runnable copy of one checkout. The code is refreshed on every call."""
     box = work / f"box{index}"
     if not (box / "data").exists():
@@ -131,7 +132,7 @@ def _build_sandbox(work: Path, fixture: Path, source: Path, index: int, beacon_p
     page = front / "dist-web" / "index.html"
     built = page.stat()
     html = page.read_text(encoding="utf-8")
-    page.write_text(html.replace("<head>", "<head>" + _BEACON % beacon_port, 1), encoding="utf-8")
+    page.write_text(html.replace("<head>", "<head>" + _BEACON % BEACON_PORT, 1), encoding="utf-8")
     os.utime(page, ns=(built.st_atime_ns, built.st_mtime_ns))  # or it would look out of date
 
     launcher = box / "scripts" / "launcher.ps1"
@@ -213,20 +214,20 @@ def main() -> None:
     parser.add_argument("--source", nargs="+", type=Path, default=[ROOT], help="checkouts to measure")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--work", type=Path, help="sandbox folder to keep and reuse")
-    parser.add_argument("--timeout", type=float, default=40)
+    parser.add_argument("--timeout", type=float, default=25)
     args = parser.parse_args()
     if sys.platform != "win32":
         sys.exit("The launcher is Windows only.")
 
     work = args.work.resolve() if args.work else Path(tempfile.mkdtemp(prefix="study-copilot-bench-"))
     work.mkdir(parents=True, exist_ok=True)
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Beacons)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", BEACON_PORT), _Beacons)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     boxes: list[Path] = []
     try:
         fixture = _build_fixture(work)
         for index, source in enumerate(args.source):
-            boxes.append(_build_sandbox(work, fixture, source.resolve(), index, server.server_port))
+            boxes.append(_build_sandbox(work, fixture, source.resolve(), index))
         results: list[list[dict]] = [[] for _ in boxes]
         for run in range(args.runs + 1):  # the first round only warms caches
             for index, box in enumerate(boxes):
