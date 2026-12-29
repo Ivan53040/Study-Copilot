@@ -8,7 +8,6 @@ import shutil
 import subprocess
 from pathlib import Path
 
-import fitz
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -257,6 +256,8 @@ def _preview_pdf(path: Path, settings: Settings) -> Path:
 def get_lecture_viewer(
     document_id: int, settings: Settings = Depends(get_settings)
 ) -> dict:
+    import fitz  # on first use, it slows down app start-up
+
     _, title, source = _get_lecture_document(document_id, settings)
     preview = _preview_pdf(source, settings)
     try:
@@ -279,6 +280,8 @@ def get_lecture_viewer_page(
     scale: float = Query(default=1.6, ge=0.75, le=3.0),
     settings: Settings = Depends(get_settings),
 ) -> Response:
+    import fitz
+
     _, _, source = _get_lecture_document(document_id, settings)
     preview = _preview_pdf(source, settings)
     try:

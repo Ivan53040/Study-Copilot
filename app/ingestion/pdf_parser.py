@@ -5,8 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import fitz  # PyMuPDF
-
 
 @dataclass
 class PdfPage:
@@ -22,6 +20,8 @@ class PdfDocument:
 
 
 def parse_pdf(path: str | Path) -> PdfDocument:
+    import fitz  # PyMuPDF; loaded on first use, it slows down app start-up
+
     p = Path(path)
     pages: list[PdfPage] = []
     with fitz.open(str(p)) as doc:

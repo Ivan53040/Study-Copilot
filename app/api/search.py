@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fitz
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -32,6 +31,8 @@ def get_source_page(
         ):
             raise HTTPException(status_code=404, detail="Indexed source page not found")
         path = document.path
+    import fitz  # on first use, it slows down app start-up
+
     try:
         image = render_page(path, page_number, settings)
     except (OSError, ValueError, PathSecurityError, fitz.FileDataError) as exc:

@@ -13,7 +13,6 @@ import math
 import re
 from typing import Protocol, runtime_checkable
 
-import httpx
 
 from app.config.settings import Settings
 from app.logging_config import get_logger
@@ -71,6 +70,8 @@ class OpenAICompatibleEmbeddings:
     def embed(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
+        import httpx  # on first use, it slows down app start-up
+
         url = f"{self.base_url}/embeddings"
         resp = httpx.post(
             url,

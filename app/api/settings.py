@@ -8,35 +8,44 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import TYPE_CHECKING
 
-import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, field_validator
-from ruamel.yaml import YAML
-from ruamel.yaml.comments import CommentedMap
 
 from app.config.settings import get_settings, load_settings
 from app.database.db import reset_engine
 from app.models.chat import CHAT_PROVIDERS, ChatError, ChatMessage, get_chat_adapter
 from app.models.cli_models import CLAUDE_MODELS, check_model_name, cli_status
 
+if TYPE_CHECKING:
+    from ruamel.yaml import YAML
+    from ruamel.yaml.comments import CommentedMap
+
 router = APIRouter(prefix="/settings", tags=["settings"])
 
-# Round-trip YAML: preserves the user's comments and layout across edits.
-_yaml = YAML()
-_yaml.preserve_quotes = True
-_yaml.width = 4096  # don't wrap long paths/URLs onto multiple lines
+
+def _yaml() -> YAML:
+    """Round-trip YAML: preserves the user's comments and layout across edits."""
+    from ruamel.yaml import YAML  # on first use, it slows down app start-up
+
+    yaml = YAML()
+    yaml.preserve_quotes = True
+    yaml.width = 4096  # don't wrap long paths/URLs onto multiple lines
+    return yaml
 
 
 def _load_config(path: Path) -> CommentedMap:
+    from ruamel.yaml.comments import CommentedMap
+
     with path.open("r", encoding="utf-8") as handle:
-        data = _yaml.load(handle)
+        data = _yaml().load(handle)
     return data if isinstance(data, CommentedMap) else CommentedMap()
 
 
 def _dump_config(data: CommentedMap) -> str:
     buffer = io.StringIO()
-    _yaml.dump(data, buffer)
+    _yaml().dump(data, buffer)
     return buffer.getvalue()
 
 
@@ -255,6 +264,8 @@ def update_settings(req: SettingsUpdate) -> dict:
 
 @router.post("/test-llm")
 def test_llm(req: ConnectionTest) -> dict:
+    import httpx  # on first use, it slows down app start-up
+
     base_url = req.base_url.rstrip("/")
     try:
         response = httpx.get(f"{base_url}/models", timeout=8)

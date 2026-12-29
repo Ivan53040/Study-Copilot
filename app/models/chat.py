@@ -22,11 +22,12 @@ import re
 import socket
 import threading
 from dataclasses import dataclass
-from typing import Iterator, Protocol, runtime_checkable
-
-import httpx
+from typing import TYPE_CHECKING, Iterator, Protocol, runtime_checkable
 
 from app.config.settings import Settings
+
+if TYPE_CHECKING:
+    import httpx  # imported where it is used: it slows down app start-up
 
 
 @dataclass
@@ -186,6 +187,8 @@ def _openai_chat_completion(
     Shared by the local LM Studio adapter and the cloud OpenAI adapter; the only
     difference is the bearer ``api_key`` (cloud) vs none (local).
     """
+    import httpx
+
     payload: dict = {
         "model": model,
         "messages": [m.as_dict() for m in messages],
@@ -273,6 +276,8 @@ def _open_stream(
     cancel: StreamCancel | None = None,
 ) -> Iterator[httpx.Response]:
     """POST ``json`` and stream the response; ``cancel`` can end it early."""
+    import httpx
+
     extensions = {"trace": cancel.trace} if cancel is not None else None
     with httpx.Client(timeout=timeout) as client:
         with client.stream(
@@ -300,6 +305,8 @@ def _openai_chat_stream(
     llama.cpp and LM Studio do) is yielded as ``thinking``. A server that
     ignores ``stream`` and answers with plain JSON still works.
     """
+    import httpx
+
     payload: dict = {
         "model": model,
         "messages": [m.as_dict() for m in messages],

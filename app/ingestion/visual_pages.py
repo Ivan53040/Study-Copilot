@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import fitz
 from sqlalchemy import select
 
 from app.config.settings import Settings, get_settings
@@ -35,6 +34,8 @@ class VisualIndexReport:
 
 
 def _page_count(path: Path, settings: Settings) -> int:
+    import fitz  # on first use, it slows down app start-up
+
     path = assert_readable(path, settings)
     if path.suffix.lower() in {".pptx", ".ppt"}:
         from app.api.lectures import _preview_pdf

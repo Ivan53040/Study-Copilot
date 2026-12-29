@@ -36,6 +36,7 @@ from app.api import (
 from app.config.settings import get_settings
 from app.database.db import init_db
 from app.logging_config import get_logger
+from app.startup import preload_heavy_modules, warmup_delay
 from app.sync.scheduler import SyncScheduler
 from app.vault import index as vault_index
 from app.vault.service import warm_note_cache
@@ -60,19 +61,27 @@ async def lifespan(app: FastAPI):
         scheduler.run_once_in_background()
         if settings.sync.run_in_app:
             scheduler.start()
+    stopping = threading.Event()
+    delay = warmup_delay()
     # Keep an in-memory index of the vault, refreshed by a file watcher, so
     # tree / note / search requests never walk the disk (Obsidian-style).
-    vault_index.enable(settings)
-    # Fill the note/link cache in the background so the first open is instant.
-    threading.Thread(
-        target=warm_note_cache,
-        args=(settings,),
-        name="note-cache-warm",
-        daemon=True,
-    ).start()
+    if not delay:
+        vault_index.enable(settings)
+
+    def warm_up() -> None:
+        if delay:
+            if stopping.wait(delay):
+                return
+            vault_index.enable(settings)
+        # Fill the note/link cache so the first open is instant.
+        warm_note_cache(settings)
+        preload_heavy_modules()
+
+    threading.Thread(target=warm_up, name="warm-up", daemon=True).start()
     try:
         yield
     finally:
+        stopping.set()
         vault_index.disable()
         if app.state.sync_scheduler is not None:
             app.state.sync_scheduler.stop()

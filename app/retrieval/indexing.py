@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-import numpy as np
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -34,6 +33,8 @@ class IndexReport:
 
 
 def _to_blob(vec: list[float]) -> bytes:
+    import numpy as np  # on first use, it slows down app start-up
+
     return np.asarray(vec, dtype=np.float32).tobytes()
 
 
