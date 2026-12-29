@@ -18,6 +18,7 @@ import subprocess
 import sys
 import threading
 import json
+import posixpath
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -595,8 +596,8 @@ def create_folder(relpath: str, settings: Settings | None = None) -> dict:
     return {"path": relpath, "created": True}
 
 
-def _rewrite_links_to(from_rel: str, to_rel: str, settings: Settings) -> int:
-    """Retarget every ``[[wikilink]]`` after a rename; returns notes changed.
+def _rewrite_links_to(from_rel: str, to_rel: str, settings: Settings) -> set[str]:
+    """Retarget every ``[[wikilink]]`` after a rename; returns the notes changed.
 
     Preserves ``#heading`` and ``|alias`` parts, and the ``!`` of embeds,
     because only the ``[[Name`` prefix is rewritten. Notes that are not
@@ -604,11 +605,11 @@ def _rewrite_links_to(from_rel: str, to_rel: str, settings: Settings) -> int:
     """
     old_stem, new_stem = Path(from_rel).stem, Path(to_rel).stem
     if old_stem == new_stem:
-        return 0
+        return set()
     pattern = re.compile(
         rf"\[\[\s*{re.escape(old_stem)}\s*(?=[\]#|])", re.IGNORECASE
     )
-    changed = 0
+    changed: set[str] = set()
     for path, rel in _iter_notes(settings):
         if rel == to_rel:
             continue
@@ -621,65 +622,108 @@ def _rewrite_links_to(from_rel: str, to_rel: str, settings: Settings) -> int:
             continue
         try:
             write_note(rel, new_text, settings)
-            changed += 1
+            changed.add(rel)
         except PathSecurityError:
             continue
     return changed
 
 
-def _link_name(path: str) -> str:
-    """How a link spells a note: without its extension."""
-    return re.sub(r"\.(?:md|markdown|txt)$", "", path, flags=re.IGNORECASE)
+def _split_ext(path: str) -> tuple[str, str]:
+    """A link target without its note extension, and that extension (or "")."""
+    name, ext = posixpath.splitext(path)
+    return (name, ext) if ext.lower() in NOTE_EXTS else (path, "")
 
 
-def _path_linkers(from_rel: str, is_folder: bool, settings: Settings) -> list[str]:
-    """Notes with a ``[[Folder/Note]]`` link into this folder, or to this note.
+def _plan_path_links(
+    from_rel: str, to_rel: str, is_folder: bool, settings: Settings
+) -> dict[str, dict[str, str]]:
+    """New spellings for links with a path in them, when ``from_rel`` moves.
 
-    Call it before the move: afterwards the link graph has the new places.
+    ``{note (at its new place): {link target: new target}}``. The app looks
+    ``[[Sub/Note]]`` up from the vault root first, then next to the note it is
+    written in, so either end of a link can move. Call this before the move.
+    (A bare ``[[Note]]`` is found by its name, wherever the note is.)
     """
-    name = _link_name(from_rel).lower()
-    if not is_folder and "/" not in name:
-        return []  # a bare [[Note]] is found by its name wherever it is
+    root = _vault_root(settings)
+    outlinks = _link_graph(settings)[1]
+    notes = {rel.lower() for rel in outlinks}
+    source, source_ext = _split_ext(from_rel)
+    target_name, target_ext = _split_ext(to_rel)
 
-    def points_here(target: str) -> bool:
-        target = re.split(r"[#|]", target, maxsplit=1)[0].strip().lower()
+    def moved(path: str) -> str:
+        """Where ``path`` (as spelled in a link) is after the move."""
         if is_folder:
-            return target.startswith(f"{from_rel.lower()}/")
-        return _link_name(target) == name
+            inside = path.lower().startswith(f"{from_rel.lower()}/")
+            return f"{to_rel}{path[len(from_rel):]}" if inside else path
+        name, ext = _split_ext(path)
+        if name.lower() != source.lower() or (ext and ext.lower() != source_ext.lower()):
+            return path
+        # Without an extension a link means the .md file.
+        if not ext and source_ext.lower() != ".md" and f"{name}.md".lower() in notes:
+            return path
+        return f"{target_name}{target_ext if ext or target_ext.lower() != '.md' else ''}"
 
-    return [
-        rel
-        for rel, targets in _link_graph(settings)[1].items()
-        if any(points_here(target) for target in targets)
-    ]
+    def exists(path: str) -> bool:
+        if (path if _split_ext(path)[1] else f"{path}.md").lower() in notes:
+            return True
+        try:  # a lecture file or picture
+            return bool(posixpath.splitext(path)[1]) and (root / path).is_file()
+        except (OSError, ValueError):
+            return False
+
+    def respell(link: str, folder: str, new_folder: str) -> str:
+        """``link`` is written in a note in ``folder``, later in ``new_folder``."""
+        plain = link.removeprefix("./")
+        from_root = posixpath.normpath(plain)
+        beside = posixpath.normpath(posixpath.join(folder, plain))
+        in_vault = [path for path in (from_root, beside) if not path.startswith("..")]
+        if folder == new_folder and all(moved(path) == path for path in in_vault):
+            return link  # nothing it could open is moving
+        # The file it opens; else the one it would, if that is what moves.
+        opened = next((path for path in in_vault if exists(path)), None) or next(
+            (path for path in in_vault if moved(path) != path), None
+        )
+        if opened is None:
+            return link
+        place = moved(opened)
+        if opened == from_root:
+            return link if place == opened else place
+        near = posixpath.relpath(place, new_folder or ".")
+        if near == plain:
+            return link
+        if near.startswith("../"):
+            return near if plain.startswith("../") else place
+        # Next to the note it could be mistaken for another file with that
+        # name, or with that path from the vault root.
+        if "/" not in near or exists(near) or near.lower().startswith(f"{new_folder.lower()}/"):
+            return place
+        return f"./{near}" if link.startswith("./") else near
+
+    plan: dict[str, dict[str, str]] = {}
+    for rel, links in outlinks.items():
+        new_rel = to_rel if rel == from_rel else moved(rel)
+        folders = posixpath.dirname(rel), posixpath.dirname(new_rel)
+        for link in links:
+            link = link.removesuffix("\\")  # [[Note\|alias]] inside a table
+            if "/" not in link or link.startswith("/"):
+                continue
+            new_link = respell(link, *folders)
+            if new_link != link:
+                plan.setdefault(new_rel, {})[link] = new_link
+    return plan
 
 
-def _rewrite_path_links(
-    notes: list[str], from_rel: str, to_rel: str, is_folder: bool, settings: Settings
-) -> int:
-    """Retarget ``[[Folder/Note]]`` path links after a rename or move.
-
-    ``notes`` come from :func:`_path_linkers`, so only they are read; the ones
-    that were moved themselves are read at their new place.
-    """
-    if is_folder:
-        old, new, end = f"{from_rel}/", f"{to_rel}/", ""
-    else:
-        old, new = _link_name(from_rel), _link_name(to_rel)
-        end = r"(?=(?:\.(?:md|markdown|txt))?\s*[\]#|])"
-    pattern = re.compile(rf"(\[\[\s*){re.escape(old)}{end}", re.IGNORECASE)
-    changed = 0
-    for rel in notes:
-        if rel == from_rel:
-            rel = to_rel
-        elif rel.startswith(f"{from_rel}/"):
-            rel = f"{to_rel}{rel[len(from_rel):]}"
+def _apply_path_links(plan: dict[str, dict[str, str]], settings: Settings) -> set[str]:
+    """Write the links from :func:`_plan_path_links`; returns the notes changed."""
+    pattern = re.compile(r"(\[\[\s*)([^\]|#]+?)(?=\s*\\?[\]|#])")
+    changed: set[str] = set()
+    for rel, links in plan.items():
         try:
             _, text = _read_note_file(rel, settings)
-            new_text, hits = pattern.subn(lambda m: f"{m.group(1)}{new}", text)
-            if hits:
+            new_text = pattern.sub(lambda m: m[1] + links.get(m[2], m[2]), text)
+            if new_text != text:
                 write_note(rel, new_text, settings)
-                changed += 1
+                changed.add(rel)
         except (OSError, PathSecurityError):
             continue
     return changed
@@ -702,10 +746,10 @@ def _rename_folder(src: Path, from_rel: str, to_rel: str, settings: Settings) ->
         raise FileExistsError(f"Target already exists: {to_rel}")
     if dst.is_relative_to(src):
         raise PathSecurityError("A folder cannot be moved inside itself.")
-    linking = _path_linkers(from_rel, True, settings)
+    plan = _plan_path_links(from_rel, new_rel, True, settings)
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(src), str(dst))
-    links_updated = _rewrite_path_links(linking, from_rel, new_rel, True, settings)
+    links_updated = len(_apply_path_links(plan, settings))
     logger.info(
         "Moved folder %s -> %s (links updated in %d notes)", from_rel, new_rel, links_updated
     )
@@ -734,12 +778,13 @@ def rename_note(
     if dst.exists():
         raise FileExistsError(f"Target already exists: {to_rel}")
     old_rel = src.relative_to(root).as_posix()
-    linking = _path_linkers(old_rel, False, settings)
+    new_rel = dst.relative_to(root).as_posix()
+    plan = _plan_path_links(old_rel, new_rel, False, settings)
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(src), str(dst))
-    new_rel = dst.relative_to(root).as_posix()
-    links_updated = _rewrite_links_to(from_rel, new_rel, settings)
-    links_updated += _rewrite_path_links(linking, old_rel, new_rel, False, settings)
+    links_updated = len(
+        _rewrite_links_to(from_rel, new_rel, settings) | _apply_path_links(plan, settings)
+    )
     logger.info(
         "Renamed note %s -> %s (links updated in %d notes)",
         from_rel,
@@ -755,7 +800,7 @@ def move_item(
 ) -> dict:
     """Move a file or folder to another folder while preserving its name.
 
-    Links that spell out the old folder (``[[Folder/Note]]``) follow it.
+    Links with a path in them (``[[Folder/Note]]``) follow it.
     """
     settings = settings or get_settings()
     if not settings.workspace.allow_edit:
@@ -776,12 +821,11 @@ def move_item(
     new_rel = dst.relative_to(root).as_posix()
     if src.is_dir():
         return _rename_folder(src, old_rel, new_rel, settings) | {"type": "folder"}
-    linking: list[str] = []
     if src.suffix.lower() in NOTE_EXTS:
         assert_workspace_writable(src, settings)
-        linking = _path_linkers(old_rel, False, settings)
+    plan = _plan_path_links(old_rel, new_rel, False, settings)
     shutil.move(str(src), str(dst))
-    links_updated = _rewrite_path_links(linking, old_rel, new_rel, False, settings)
+    links_updated = len(_apply_path_links(plan, settings))
     return {"from": from_rel, "to": new_rel, "type": "file", "links_updated": links_updated}
 
 
