@@ -181,7 +181,7 @@ class _Beacons(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def _run_once(box: Path, timeout: float) -> dict[str, float]:
+def _run_once(box: Path, timeout: float, stay_open: float = 0) -> dict[str, float]:
     _Beacons.seen.clear()
     startup = subprocess.STARTUPINFO()
     startup.dwFlags = subprocess.STARTF_USESHOWWINDOW
@@ -198,6 +198,7 @@ def _run_once(box: Path, timeout: float) -> dict[str, float]:
                 log = (box / "data" / "launcher-backend.log")
                 raise SystemExit(f"No 'ready' after {timeout:.0f}s.\n{log.read_text(errors='replace') if log.exists() else ''}")
         at, query = _Beacons.seen["ready"]
+        time.sleep(stay_open)
         opened = at - float(query["page"]) / 1000  # when the window began loading the page
         return {
             "window": round((opened - started) * 1000),
@@ -231,7 +232,8 @@ def main() -> None:
         results: list[list[dict]] = [[] for _ in boxes]
         for run in range(args.runs + 1):  # the first round only warms caches
             for index, box in enumerate(boxes):
-                timing = _run_once(box, args.timeout)
+                # Long enough for the app to save its start-up caches.
+                timing = _run_once(box, args.timeout, stay_open=0 if run else 9)
                 print(f"{args.source[index]} {'warm-up' if run == 0 else f'run {run}'}: {json.dumps(timing)}", flush=True)
                 if run:
                     results[index].append(timing)

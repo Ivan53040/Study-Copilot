@@ -13,8 +13,12 @@ import gc
 import os
 import socket
 import sys
+import threading
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+import module_cache
+
+ROOT = module_cache.ROOT
+MODULE_CACHE = os.path.join(ROOT, "data", "startup-modules.bin")
 
 
 def _log_to(path: str) -> None:
@@ -47,12 +51,18 @@ def main() -> None:
     os.environ.setdefault("PYDANTIC_DISABLE_PLUGINS", "__all__")
     gc.disable()  # nearly everything created while importing stays alive
 
+    module_cache.install(MODULE_CACHE)
+
     import uvicorn
 
     from app.main import app
 
     gc.freeze()
     gc.enable()
+    # Well after the first page: save the modules it took for the next start.
+    save = threading.Timer(6, module_cache.refresh, (MODULE_CACHE, list(sys.modules)))
+    save.daemon = True
+    save.start()
     server = uvicorn.Server(uvicorn.Config(app, log_level="warning", ws="none"))
     server.run(sockets=[sock])
 
