@@ -1,18 +1,11 @@
 // The left-hand file tree: toolbar (new note/folder, import, sort, reveal,
-// expand all, bookmarks, AI organize), the folder tree itself, and the
-// right-click menu for tree rows.
+// expand all, bookmarks, AI organize) and the folder tree itself.
 
 import { useState } from "react";
 import { Icon } from "../../icons";
 import type { TreeNode } from "../../types";
+import type { NoteMenus } from "./noteMenus";
 import { basename, sortChildren, stripExt } from "./paths";
-
-export type TreeContext = {
-  path: string;
-  type: "file" | "folder";
-  x: number;
-  y: number;
-};
 
 interface NodeProps {
   node: TreeNode;
@@ -22,7 +15,7 @@ interface NodeProps {
   sortDir: "asc" | "desc";
   onToggle: (p: string) => void;
   onOpen: (p: string, newTab: boolean) => void;
-  onContext: (event: React.MouseEvent, path: string, type: "file" | "folder") => void;
+  menus: NoteMenus;
   onDragGesture: (
     source: string,
     type: "file" | "folder",
@@ -34,7 +27,7 @@ interface NodeProps {
 
 function TreeNodeView(props: NodeProps) {
   const {
-    node, depth, current, expanded, sortDir, onToggle, onOpen, onContext,
+    node, depth, current, expanded, sortDir, onToggle, onOpen, menus,
     onDragGesture, dragTarget, activeRef,
   } =
     props;
@@ -47,7 +40,7 @@ function TreeNodeView(props: NodeProps) {
         className={`tree-row ${active ? "active" : ""}`}
         style={{ paddingLeft: 6 + depth * 12 }}
         onClick={(e) => onOpen(node.path, e.ctrlKey || e.metaKey)}
-        onContextMenu={(e) => onContext(e, node.path, "file")}
+        onContextMenu={(e) => menus.file(e, node.path)}
         onMouseDown={(event) => onDragGesture(node.path, "file", event)}
         title={node.path}
       >
@@ -65,7 +58,7 @@ function TreeNodeView(props: NodeProps) {
           className={`tree-row tree-folder ${dragTarget === node.path ? "drag-target" : ""}`}
           style={{ paddingLeft: 6 + depth * 12 }}
           onClick={() => onToggle(node.path)}
-          onContextMenu={(e) => onContext(e, node.path, "folder")}
+          onContextMenu={(e) => menus.folder(e, node.path)}
           data-folder-path={node.path}
           onMouseDown={(event) => onDragGesture(node.path, "folder", event)}
         >
@@ -99,7 +92,7 @@ export function FileTree({
   activeRowRef,
   onToggle,
   onOpen,
-  onContext,
+  menus,
   onDragGesture,
   onDropToRoot,
   onNewNote,
@@ -124,7 +117,7 @@ export function FileTree({
   activeRowRef: React.RefObject<HTMLDivElement>;
   onToggle: (path: string) => void;
   onOpen: (path: string, newTab: boolean) => void;
-  onContext: (context: TreeContext) => void;
+  menus: NoteMenus;
   onDragGesture: NodeProps["onDragGesture"];
   onDropToRoot: (source: string) => void;
   onNewNote: () => void;
@@ -143,6 +136,7 @@ export function FileTree({
         className="ws-tree-inner"
         style={{ width }}
         data-folder-path=""
+        onContextMenu={menus.tree}
         onDragOver={(event) => {
           if (event.dataTransfer.types.includes("application/x-study-vault-path")) {
             event.preventDefault();
@@ -207,6 +201,12 @@ export function FileTree({
                         onOpenBookmark(bookmark);
                         setBookmarkMenu(false);
                       }}
+                      onContextMenu={(event) =>
+                        menus.bookmark(event, bookmark, () => {
+                          onOpenBookmark(bookmark);
+                          setBookmarkMenu(false);
+                        })
+                      }
                     >
                       <Icon name="file-text" size={14} />
                       <span className="truncate">
@@ -239,10 +239,7 @@ export function FileTree({
             sortDir={sortDir}
             onToggle={onToggle}
             onOpen={onOpen}
-            onContext={(event, target, type) => {
-              event.preventDefault();
-              onContext({ path: target, type, x: event.clientX, y: event.clientY });
-            }}
+            menus={menus}
             onDragGesture={onDragGesture}
             dragTarget={dragTarget}
             activeRef={activeRowRef}
@@ -252,59 +249,5 @@ export function FileTree({
         )}
       </div>
     </div>
-  );
-}
-
-/** Right-click menu for a tree row. */
-export function TreeContextMenu({
-  context,
-  onClose,
-  onOpen,
-  onCopyPath,
-  onDuplicate,
-  onDelete,
-}: {
-  context: TreeContext;
-  onClose: () => void;
-  onOpen: (path: string, newTab: boolean) => void;
-  onCopyPath: (path: string) => void;
-  onDuplicate: (path: string) => void;
-  onDelete: (path: string) => void;
-}) {
-  const run = (action: () => void) => () => {
-    action();
-    onClose();
-  };
-  return (
-    <>
-      <div className="menu-backdrop" onClick={onClose} />
-      <div
-        className="more-menu context-menu"
-        style={{ left: context.x, top: context.y }}
-      >
-        {context.type === "file" && (
-          <>
-            <button className="more-item" onClick={run(() => onOpen(context.path, false))}>
-              <Icon name="file-text" size={15} /> Open
-            </button>
-            <button className="more-item" onClick={run(() => onOpen(context.path, true))}>
-              <Icon name="external-link" size={15} /> Open in new tab
-            </button>
-          </>
-        )}
-        <button className="more-item" onClick={run(() => onCopyPath(context.path))}>
-          <Icon name="copy" size={15} /> Copy path
-        </button>
-        {context.type === "file" && (
-          <button className="more-item" onClick={run(() => onDuplicate(context.path))}>
-            <Icon name="copy" size={15} /> Duplicate note
-          </button>
-        )}
-        <div className="more-sep" />
-        <button className="more-item danger" onClick={run(() => onDelete(context.path))}>
-          <Icon name="trash" size={15} /> Delete {context.type}
-        </button>
-      </div>
-    </>
   );
 }

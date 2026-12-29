@@ -34,6 +34,7 @@ export function useWikiComponents({
           return (
             <span
               className={`wikilink${unresolved ? " wikilink-unresolved" : ""}`}
+              data-note-link={name}
               title={unresolved ? `"${base}" doesn't exist yet — click to create it` : undefined}
               onClick={(e) => void openLinkedNote(name, e.ctrlKey || e.metaKey)}
             >
@@ -53,6 +54,10 @@ export function useWikiComponents({
         return (
           <a
             href={href}
+            // Read by the right-click menu (noteMenus.ts).
+            data-note-link={
+              isWeb ? undefined : isTauriPlaceholder ? toText(children) : noteTarget ?? undefined
+            }
             onClick={async (event) => {
               event.preventDefault();
               if (isWeb) {

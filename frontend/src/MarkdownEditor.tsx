@@ -1,12 +1,24 @@
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef } from "react";
 import CodeMirror, { type ReactCodeMirrorRef } from "@uiw/react-codemirror";
 import { autocompletion, type CompletionContext } from "@codemirror/autocomplete";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { keymap, EditorView } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import {
+  defaultKeymap,
+  history,
+  historyKeymap,
+  indentWithTab,
+  redo,
+  redoDepth,
+  undo,
+  undoDepth,
+} from "@codemirror/commands";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
+import { openContextMenu, type MenuItems } from "./contextMenu";
+import { textItems, useAppActions } from "./menus";
+import { copyText, showToast } from "./toast";
 
 interface HeadingContext {
   level: number;
@@ -31,8 +43,6 @@ interface MarkdownEditorProps {
   linkTargets?: string[];
 }
 
-type Submenu = "format" | "paragraph" | "insert" | null;
-
 const headingSlug = (text: string) =>
   text
     .trim()
@@ -40,6 +50,20 @@ const headingSlug = (text: string) =>
     .replace(/[^\p{L}\p{N}\s-]/gu, "")
     .replace(/\s+/g, "-")
     .replace(/^-+|-+$/g, "");
+
+/** The note a [[link]] or [text](note.md) at `pos` points to, if there is one. */
+function linkAt(view: EditorView, pos: number): string | null {
+  const line = view.state.doc.lineAt(pos);
+  const offset = pos - line.from;
+  const wiki = /\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]+)?\]\]/g;
+  const relative = /\[[^\]]+\]\((?!https?:|mailto:)([^)]+)\)/g;
+  for (const pattern of [wiki, relative]) {
+    for (const match of line.text.matchAll(pattern)) {
+      if (offset >= match.index && offset <= match.index + match[0].length) return match[1].trim();
+    }
+  }
+  return null;
+}
 
 export function MarkdownEditor({
   value,
@@ -57,13 +81,7 @@ export function MarkdownEditor({
   saveRef.current = onSave;
   openInternalRef.current = onOpenInternal;
   linkTargetsRef.current = linkTargets;
-  const [menu, setMenu] = useState<{
-    x: number;
-    y: number;
-    submenu: Submenu;
-    hasSelection: boolean;
-    heading: HeadingContext | null;
-  } | null>(null);
+  const app = useAppActions();
 
   // Obsidian-style [[ link autocomplete: typing [[ opens a note-name picker;
   // completing fills the ]] (or reuses the pair closeBrackets already added).
@@ -156,24 +174,11 @@ export function MarkdownEditor({
           if (!(event.ctrlKey || event.metaKey) || event.button !== 0) return false;
           const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
           if (pos === null) return false;
-          const line = view.state.doc.lineAt(pos);
-          const offset = pos - line.from;
-          const patterns = [
-            /\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]+)?\]\]/g,
-            /\[([^\]]+)\]\((?!https?:|mailto:)([^)]+)\)/g,
-          ];
-          for (const pattern of patterns) {
-            let match: RegExpExecArray | null;
-            while ((match = pattern.exec(line.text))) {
-              if (offset >= match.index && offset <= match.index + match[0].length) {
-                const target = pattern.source.startsWith("\\[\\[") ? match[1] : match[2];
-                openInternalRef.current(target.trim());
-                event.preventDefault();
-                return true;
-              }
-            }
-          }
-          return false;
+          const target = linkAt(view, pos);
+          if (!target) return false;
+          openInternalRef.current(target);
+          event.preventDefault();
+          return true;
         },
       }),
     ],
@@ -204,7 +209,6 @@ export function MarkdownEditor({
       selection: EditorSelection.single(anchor, head),
     });
     view.focus();
-    setMenu(null);
   };
 
   const wrapSelection = (before: string, after = before, placeholder = "text") => {
@@ -270,16 +274,27 @@ export function MarkdownEditor({
   const copySelection = async (cut: boolean) => {
     const selection = selectionInfo();
     if (!selection?.text) return;
-    await navigator.clipboard.writeText(selection.text);
-    if (cut) replaceRange(selection.from, selection.to, "");
-    else setMenu(null);
+    if (!cut) return copyText(selection.text);
+    try {
+      await navigator.clipboard.writeText(selection.text);
+      replaceRange(selection.from, selection.to, "");
+    } catch {
+      showToast("Couldn’t cut: the clipboard isn’t available.");
+    }
   };
 
   const pasteText = async () => {
     const selection = selectionInfo();
     if (!selection) return;
-    const text = await navigator.clipboard.readText();
-    replaceRange(selection.from, selection.to, text);
+    let text: string;
+    try {
+      text = await navigator.clipboard.readText();
+    } catch {
+      showToast("The browser didn’t allow reading the clipboard. Press Ctrl+V to paste.");
+      return;
+    }
+    // Windows hands lines over with \r\n; the editor counts them as one character.
+    replaceRange(selection.from, selection.to, text.replace(/\r\n?/g, "\n"));
   };
 
   const selectAll = () => {
@@ -287,7 +302,6 @@ export function MarkdownEditor({
     if (!view) return;
     view.dispatch({ selection: EditorSelection.single(0, view.state.doc.length) });
     view.focus();
-    setMenu(null);
   };
 
   const headingAt = (position: number): HeadingContext | null => {
@@ -316,63 +330,106 @@ export function MarkdownEditor({
     };
   };
 
-  const renameHeading = () => {
-    if (!menu?.heading) return;
-    const name = window.prompt("Rename heading:", menu.heading.text);
+  const renameHeading = (heading: HeadingContext) => {
+    const name = window.prompt("Rename heading:", heading.text);
     if (!name) return;
     const view = getView();
     if (!view) return;
-    const line = view.state.doc.lineAt(menu.heading.lineFrom);
-    replaceRange(line.from, line.to, `${"#".repeat(menu.heading.level)} ${name}`);
+    const line = view.state.doc.lineAt(heading.lineFrom);
+    replaceRange(line.from, line.to, `${"#".repeat(heading.level)} ${name}`);
   };
 
-  const extractHeading = async () => {
-    if (!menu?.heading) return;
-    const filename = window.prompt("Extract heading to note:", menu.heading.text);
+  const extractHeading = async (heading: HeadingContext) => {
+    const filename = window.prompt("Extract heading to note:", heading.text);
     if (!filename) return;
     const view = getView();
     if (!view) return;
     const target = filename.replace(/\.(md|markdown|txt)$/i, "");
     const updated =
-      view.state.sliceDoc(0, menu.heading.lineFrom) +
+      view.state.sliceDoc(0, heading.lineFrom) +
       `[[${target}]]` +
-      view.state.sliceDoc(menu.heading.sectionTo);
-    const saved = await onExtractHeading(filename, menu.heading.content, updated);
-    if (saved) setMenu(null);
+      view.state.sliceDoc(heading.sectionTo);
+    await onExtractHeading(filename, heading.content, updated);
   };
 
-  const openContextMenu = (event: React.MouseEvent) => {
-    event.preventDefault();
+  const onContextMenu = (event: React.MouseEvent) => {
     const view = getView();
     if (!view) return;
-    const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
-    if (pos === null) return;
     const current = view.state.selection.main;
-    if (pos < current.from || pos > current.to) {
+    // From the keyboard the menu is about the cursor, not about the pointer.
+    // Beside or below the text it is about the nearest place in it.
+    const pointer = event.button === 2 || event.ctrlKey;
+    const coords = { x: event.clientX, y: event.clientY };
+    const pos = pointer ? view.posAtCoords(coords, false) : current.head;
+    const onText = !pointer || view.posAtCoords(coords) !== null;
+    if (!event.shiftKey && (pos < current.from || pos > current.to)) {
       view.dispatch({ selection: EditorSelection.cursor(pos) });
     }
-    const selection = view.state.selection.main;
-    setMenu({
-      x: Math.min(event.clientX, window.innerWidth - 230),
-      y: Math.min(event.clientY, window.innerHeight - 430),
-      submenu: null,
-      hasSelection: !selection.empty,
-      heading: headingAt(pos),
-    });
+    const { from, to, empty } = view.state.selection.main;
+    const text = view.state.sliceDoc(from, to);
+    const link = onText && linkAt(view, pos);
+    const heading = headingAt(pos);
+
+    const format: MenuItems = [
+      { label: "Bold", run: () => wrapSelection("**") },
+      { label: "Italic", run: () => wrapSelection("*") },
+      { label: "Strikethrough", run: () => wrapSelection("~~") },
+      { label: "Inline code", run: () => wrapSelection("`") },
+      { label: "Highlight", run: () => wrapSelection("==") },
+      { label: "Formula", run: () => wrapSelection("$", "$", "x^2") },
+    ];
+    const paragraph: MenuItems = [
+      { label: "Normal text", run: () => setHeading(0) },
+      ...[1, 2, 3, 4, 5, 6].map((level) => ({ label: `Heading ${level}`, run: () => setHeading(level) })),
+      "-",
+      { label: "Quote", run: () => setLinePrefix("> ") },
+      { label: "Bullet list", run: () => setLinePrefix("- ") },
+      { label: "Numbered list", run: () => setLinePrefix("{n}. ") },
+      { label: "Task list", run: () => setLinePrefix("- [ ] ") },
+    ];
+    const insert: MenuItems = [
+      { label: "Link to a note…", run: addInternalLink },
+      { label: "Web link…", run: addExternalLink },
+      "-",
+      { label: "Code block", run: () => insertBlock("```\n{selection}\n```") },
+      { label: "Formula block", run: () => insertBlock("$$\n{selection}\n$$") },
+      { label: "Callout", run: () => insertBlock("> [!NOTE]\n> {selection}") },
+      { label: "Table", run: () => insertBlock("| Column 1 | Column 2 |\n| --- | --- |\n|  |  |") },
+      { label: "Horizontal rule", run: () => insertBlock("\n---\n") },
+    ];
+    openContextMenu(event, [
+      link && { label: `Open “${link}”`, icon: "file-text", run: () => openInternalRef.current(link) },
+      "-",
+      { label: "Undo", icon: "rotate-ccw", disabled: !undoDepth(view.state), run: () => void undo(view) },
+      { label: "Redo", icon: "refresh-cw", disabled: !redoDepth(view.state), run: () => void redo(view) },
+      "-",
+      { label: "Cut", disabled: empty, run: () => void copySelection(true) },
+      { label: "Copy", icon: "copy", disabled: empty, run: () => void copySelection(false) },
+      { label: "Paste", run: () => void pasteText() },
+      { label: "Select all", run: selectAll },
+      "-",
+      { label: "Format", icon: "pencil", items: format },
+      { label: "Paragraph", icon: "align-left", items: paragraph },
+      { label: "Insert", icon: "plus", items: insert },
+      "-",
+      ...(text.trim() ? textItems(text, event, app) : []),
+      "-",
+      heading && { label: "Rename this heading…", icon: "pencil", run: () => renameHeading(heading) },
+      heading && {
+        label: "Bookmark this heading",
+        icon: "book",
+        run: () => onBookmarkHeading(heading.slug),
+      },
+      heading && {
+        label: "Move this section to a new note…",
+        icon: "file-plus",
+        run: () => void extractHeading(heading),
+      },
+    ]);
   };
 
-  const submenuButton = (label: string, submenu: Exclude<Submenu, null>) => (
-    <button
-      className="editor-menu-item"
-      onMouseEnter={() => setMenu((current) => current && ({ ...current, submenu }))}
-      onClick={() => setMenu((current) => current && ({ ...current, submenu }))}
-    >
-      <span>{label}</span><span className="menu-arrow">›</span>
-    </button>
-  );
-
   return (
-    <div className="markdown-editor-shell" onContextMenu={openContextMenu}>
+    <div className="markdown-editor-shell" onContextMenu={onContextMenu}>
       <CodeMirror
         ref={editorRef}
         value={value}
@@ -390,68 +447,6 @@ export function MarkdownEditor({
           searchKeymap: true,
         }}
       />
-      {menu && (
-        <>
-          <div className="editor-menu-backdrop" onMouseDown={() => setMenu(null)} />
-          <div className="editor-context-menu" style={{ left: menu.x, top: menu.y }}>
-            <button className="editor-menu-item" onClick={addInternalLink}>Add link</button>
-            <button className="editor-menu-item" onClick={addExternalLink}>Add external link</button>
-            <div className="more-sep" />
-            {submenuButton("Format", "format")}
-            {submenuButton("Paragraph", "paragraph")}
-            {submenuButton("Insert", "insert")}
-            <div className="more-sep" />
-            <button className="editor-menu-item" disabled={!menu.hasSelection} onClick={() => void copySelection(true)}>Cut</button>
-            <button className="editor-menu-item" disabled={!menu.hasSelection} onClick={() => void copySelection(false)}>Copy</button>
-            <button className="editor-menu-item" onClick={() => void pasteText()}>Paste</button>
-            <button className="editor-menu-item" onClick={() => void pasteText()}>Paste as plain text</button>
-            <button className="editor-menu-item" onClick={selectAll}>Select all</button>
-            {menu.heading && (
-              <>
-                <div className="more-sep" />
-                <button className="editor-menu-item" onClick={renameHeading}>Rename this heading…</button>
-                <button className="editor-menu-item" onClick={() => {
-                  onBookmarkHeading(menu.heading!.slug);
-                  setMenu(null);
-                }}>Bookmark this heading…</button>
-                <button className="editor-menu-item" onClick={() => void extractHeading()}>Extract this heading…</button>
-              </>
-            )}
-            {menu.submenu === "format" && (
-              <div className="editor-context-submenu">
-                <button className="editor-menu-item" onClick={() => wrapSelection("**")}>Bold</button>
-                <button className="editor-menu-item" onClick={() => wrapSelection("*")}>Italic</button>
-                <button className="editor-menu-item" onClick={() => wrapSelection("~~")}>Strikethrough</button>
-                <button className="editor-menu-item" onClick={() => wrapSelection("`")}>Inline code</button>
-                <button className="editor-menu-item" onClick={() => wrapSelection("==")}>Highlight</button>
-              </div>
-            )}
-            {menu.submenu === "paragraph" && (
-              <div className="editor-context-submenu">
-                <button className="editor-menu-item" onClick={() => setHeading(0)}>Normal text</button>
-                {[1, 2, 3, 4, 5, 6].map((level) => (
-                  <button className="editor-menu-item" key={level} onClick={() => setHeading(level)}>
-                    Heading {level}
-                  </button>
-                ))}
-                <div className="more-sep" />
-                <button className="editor-menu-item" onClick={() => setLinePrefix("> ")}>Quote</button>
-                <button className="editor-menu-item" onClick={() => setLinePrefix("- ")}>Bullet list</button>
-                <button className="editor-menu-item" onClick={() => setLinePrefix("{n}. ")}>Numbered list</button>
-                <button className="editor-menu-item" onClick={() => setLinePrefix("- [ ] ")}>Task list</button>
-              </div>
-            )}
-            {menu.submenu === "insert" && (
-              <div className="editor-context-submenu">
-                <button className="editor-menu-item" onClick={() => insertBlock("```\n{selection}\n```")}>Code block</button>
-                <button className="editor-menu-item" onClick={() => insertBlock("> [!NOTE]\n> {selection}")}>Callout</button>
-                <button className="editor-menu-item" onClick={() => insertBlock("| Column 1 | Column 2 |\n| --- | --- |\n|  |  |")}>Table</button>
-                <button className="editor-menu-item" onClick={() => insertBlock("\n---\n")}>Horizontal rule</button>
-              </div>
-            )}
-          </div>
-        </>
-      )}
     </div>
   );
 }

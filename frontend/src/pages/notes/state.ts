@@ -42,6 +42,7 @@ export function usePanelWidths() {
   const [tocWidth, setTocWidth] = useStoredNumber("ws.tocWidth", 240);
 
   const startResize = (e: React.MouseEvent, side: "tree" | "toc") => {
+    if (e.button !== 0) return;
     e.preventDefault();
     const startX = e.clientX;
     const startTree = treeWidth;
@@ -121,17 +122,19 @@ export function useNoteTabs({ detached, path }: { detached: boolean; path: strin
     setActive(p);
   }, []);
 
-  const closeTab = useCallback((p: string) => {
+  /** Close every tab `gone` picks; if that includes the active one, its nearest neighbour takes over. */
+  const closeTabs = useCallback((gone: (tab: string) => boolean) => {
     setTabs((prev) => {
-      const idx = prev.indexOf(p);
-      const next = prev.filter((x) => x !== p);
-      if (activeRef.current === p) {
-        const fallback = next[idx] ?? next[idx - 1] ?? next[next.length - 1] ?? null;
-        setActive(fallback);
+      const current = activeRef.current;
+      if (current && gone(current)) {
+        const idx = prev.indexOf(current);
+        const left = (list: string[]) => list.find((tab) => !gone(tab));
+        setActive(left(prev.slice(idx + 1)) ?? left(prev.slice(0, Math.max(idx, 0)).reverse()) ?? null);
       }
-      return next;
+      return prev.filter((tab) => !gone(tab));
     });
   }, []);
+  const closeTab = useCallback((p: string) => closeTabs((tab) => tab === p), [closeTabs]);
 
   return {
     tabs,
@@ -143,5 +146,6 @@ export function useNoteTabs({ detached, path }: { detached: boolean; path: strin
     pickInNewTab,
     openInTab,
     closeTab,
+    closeTabs,
   };
 }

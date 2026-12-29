@@ -122,6 +122,7 @@ export function NoteEmbed({ target, resolve, currentDir, depth, onOpen }: NoteEm
           return (
             <span
               className="wikilink"
+              data-note-link={name}
               onClick={(e) => onOpen(name, e.ctrlKey || e.metaKey)}
             >
               {children}
@@ -152,6 +153,7 @@ export function NoteEmbed({ target, resolve, currentDir, depth, onOpen }: NoteEm
     return (
       <span
         className={`wikilink${failed ? " wikilink-unresolved" : ""}`}
+        data-note-link={target}
         onClick={(e) => onOpen(target, e.ctrlKey || e.metaKey)}
       >
         {target}
@@ -169,6 +171,7 @@ export function NoteEmbed({ target, resolve, currentDir, depth, onOpen }: NoteEm
       <div
         className="note-embed-title"
         title="Open note"
+        data-note-link={target}
         onClick={(e) => onOpen(target, e.ctrlKey || e.metaKey)}
       >
         {note.name}

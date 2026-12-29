@@ -5,6 +5,7 @@
 import { useState } from "react";
 import { Icon } from "../../icons";
 import type { VaultNote } from "../../types";
+import type { NoteMenus } from "./noteMenus";
 import { basename, clamp, isNewTab, stripExt } from "./paths";
 
 export type ViewMode = "source" | "edit" | "read";
@@ -62,6 +63,7 @@ export function TabBar({
   backlinksInDocument,
   bookmarked,
   actions,
+  menus,
   split,
   splitNote,
   onCloseSplit,
@@ -85,6 +87,7 @@ export function TabBar({
   backlinksInDocument: boolean;
   bookmarked: boolean;
   actions: NoteActions;
+  menus: NoteMenus;
   split: "right" | "down" | null;
   splitNote: VaultNote | null;
   onCloseSplit: () => void;
@@ -107,13 +110,17 @@ export function TabBar({
   };
 
   return (
-    <div className={`tabbar ${split === "right" ? "has-right-split" : ""}`}>
+    <div
+      className={`tabbar ${split === "right" ? "has-right-split" : ""}`}
+      onContextMenu={menus.tabStrip}
+    >
       <div className="primary-tab-strip">
       {tabs.map((p) => (
         <div
           key={p}
           className={`tab ${p === active ? "active" : ""} ${isNewTab(p) ? "newtab" : ""}`}
           onClick={() => onSelect(p)}
+          onContextMenu={(e) => menus.tab(e, p)}
           onMouseDown={(e) => {
             if (e.button === 1) {
               e.preventDefault();
@@ -369,7 +376,10 @@ export function TabBar({
       )}
       </div>
       {split === "right" && (
-        <div className="right-split-tab-strip">
+        <div
+          className="right-split-tab-strip"
+          onContextMenu={(e) => menus.splitTab(e, splitNote?.path ?? null)}
+        >
           {splitNote ? (
             <div className="tab active" title={splitNote.path}>
               <span className="tab-label">{stripExt(basename(splitNote.path))}</span>

@@ -2,7 +2,13 @@ import { useEffect, useState } from "react";
 import { api } from "../../api";
 
 /** Empty-tab note picker: search the vault and open a note into this tab. */
-export function NewTabPicker({ onPick }: { onPick: (path: string) => void }) {
+export function NewTabPicker({
+  onPick,
+  onContext,
+}: {
+  onPick: (path: string) => void;
+  onContext: (event: React.MouseEvent, path: string) => void;
+}) {
   const [q, setQ] = useState("");
   const [results, setResults] = useState<{ path: string; title: string }[]>([]);
   useEffect(() => {
@@ -29,6 +35,7 @@ export function NewTabPicker({ onPick }: { onPick: (path: string) => void }) {
             key={r.path}
             className="newtab-result"
             onClick={() => onPick(r.path)}
+            onContextMenu={(event) => onContext(event, r.path)}
           >
             {r.title} <span className="muted small">· {r.path}</span>
           </div>

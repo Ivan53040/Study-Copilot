@@ -1,6 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { api } from "../api";
+import { openContextMenu } from "../contextMenu";
+import { contentItems, fileItems, quoted, useAppActions } from "../menus";
+import { copyText } from "../toast";
 import type { Citation, Job, SearchResponse } from "../types";
 import { CitationLine, TrustBadge, Warnings } from "../components";
 import { CoursePicker } from "../CoursePicker";
@@ -17,7 +20,13 @@ function safeName(value: string) {
   );
 }
 
-export function SearchPage() {
+export interface SearchPreset {
+  key: number;
+  query: string;
+}
+
+export function SearchPage({ preset = null }: { preset?: SearchPreset | null }) {
+  const app = useAppActions();
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<VaultScope | null>(null);
   const [maxTrust, setMaxTrust] = useState<string>("");
@@ -37,13 +46,13 @@ export function SearchPage() {
     return () => window.clearTimeout(timer);
   }, [deepJob]);
 
-  const run = async () => {
-    if (!query.trim() || loading) return;
+  const run = async (text = query) => {
+    if (!text.trim() || loading) return;
     setError(null);
     setLoading(true);
     try {
       const r = await api.search({
-        query,
+        query: text,
         course: scope?.course ?? null,
         scope_path: scope?.kind === "study_set" ? null : scope?.path ?? null,
         study_set_id: scope?.study_set_id ?? null,
@@ -58,6 +67,16 @@ export function SearchPage() {
       setLoading(false);
     }
   };
+
+  // "Search sources" in a right-click menu: fill in the box and search.
+  const handledPreset = useRef<number | null>(null);
+  useEffect(() => {
+    if (!preset || handledPreset.current === preset.key) return;
+    handledPreset.current = preset.key;
+    setQuery(preset.query);
+    void run(preset.query);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preset]);
 
   const runDeep = async () => {
     if (!query.trim() || deepLoading) return;
@@ -149,7 +168,7 @@ export function SearchPage() {
             <option value="3">≤ past-paper (≤3)</option>
             <option value="5">≤ user-note (≤5)</option>
           </select>
-          <button className="primary" onClick={run} disabled={loading}>
+          <button className="primary" onClick={() => void run()} disabled={loading}>
             {loading ? "…" : "Search"}
           </button>
         </div>
@@ -224,6 +243,30 @@ export function SearchPage() {
               onClick={() => openResult(h.path)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" || event.key === " ") openResult(h.path);
+              }}
+              onContextMenu={(event) => {
+                const { items, only } = contentItems(event, app);
+                const { ask } = app;
+                const passage = h.content?.trim();
+                openContextMenu(
+                  event,
+                  only
+                    ? items
+                    : [
+                        ...fileItems(h.path, app),
+                        "-",
+                        passage && {
+                          label: "Copy passage",
+                          icon: "copy",
+                          run: () => void copyText(passage, "Passage copied"),
+                        },
+                        passage && ask && {
+                          label: "Ask in chat about this passage",
+                          icon: "message-circle",
+                          run: () => ask(quoted(passage)),
+                        },
+                      ],
+                );
               }}
             >
               <h4>{h.title}</h4>

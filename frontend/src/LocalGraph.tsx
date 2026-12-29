@@ -9,11 +9,14 @@ interface LocalGraphProps {
   path: string;
   title: string;
   onOpen: (path: string) => void;
+  onContext: (event: React.MouseEvent, path: string) => void;
   onClose: () => void;
 }
 
-export function LocalGraph({ path, title, onOpen, onClose }: LocalGraphProps) {
+export function LocalGraph({ path, title, onOpen, onContext, onClose }: LocalGraphProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  /** The note under the pointer (the graph is a canvas, so there is no element). */
+  const hovered = useRef<string | null>(null);
   const [graph, setGraph] = useState<VaultGraph | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [hops, setHops] = useState<1 | 2>(1);
@@ -125,6 +128,14 @@ export function LocalGraph({ path, title, onOpen, onClose }: LocalGraphProps) {
       onOpen((event.target as NodeSingular).id());
     });
 
+    hovered.current = null;
+    cy.on("mouseover", "node", (event) => {
+      hovered.current = (event.target as NodeSingular).id();
+    });
+    cy.on("mouseout", "node", () => {
+      hovered.current = null;
+    });
+
     const observer = new ResizeObserver(() => cy.resize());
     observer.observe(containerRef.current);
     return () => {
@@ -138,7 +149,7 @@ export function LocalGraph({ path, title, onOpen, onClose }: LocalGraphProps) {
       <div
         className="editor-menu-backdrop"
         style={{ zIndex: 179 }}
-        onMouseDown={onClose}
+        onMouseDown={(event) => event.button === 0 && onClose()}
       />
       <div className="local-graph-panel">
         <div className="local-graph-header">
@@ -166,7 +177,11 @@ export function LocalGraph({ path, title, onOpen, onClose }: LocalGraphProps) {
             No linked notes yet — add some [[wikilinks]] first.
           </div>
         ) : (
-          <div className="local-graph-canvas" ref={containerRef} />
+          <div
+            className="local-graph-canvas"
+            ref={containerRef}
+            onContextMenu={(event) => hovered.current && onContext(event, hovered.current)}
+          />
         )}
       </div>
     </>

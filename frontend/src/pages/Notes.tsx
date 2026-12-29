@@ -3,22 +3,29 @@
 // in ./notes together and owns the open note, its draft and saving.
 
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { api } from "../api";
 import { stripFrontmatter, wikilinksToMd } from "../markdown";
+import { useAppActions, wikilink } from "../menus";
+import { openExternalUrl } from "../openExternal";
+import { copyText } from "../toast";
 import type { MentionGroup, MentionSpan, NoteMentions, TreeNode, VaultNote } from "../types";
 import { BacklinkReviewDialog, useBacklinkReview } from "./notes/BacklinkReviewDialog";
 import { useDesktopFileDrop, useTreeDrag } from "./notes/dragDrop";
-import { FileTree, TreeContextMenu, type TreeContext } from "./notes/FileTree";
+import { FileTree } from "./notes/FileTree";
 import { FindBar, useFindReplace } from "./notes/FindBar";
+import { FolderPicker } from "./notes/FolderPicker";
 import { FormatPreviewDialog, useFormatPreview } from "./notes/FormatPreviewDialog";
 import { NewTabPicker } from "./notes/NewTabPicker";
 import { NotePane, preloadEditors, type PaneEditing } from "./notes/NotePane";
+import { createNoteMenus, type ItemType } from "./notes/noteMenus";
 import { OrganizerDialog, useOrganizer } from "./notes/OrganizerDialog";
 import { OutlinePanel } from "./notes/OutlinePanel";
 import {
   ancestorsOf,
   basename,
   collectFolders,
+  findNode,
   folderOf,
   isNewTab,
   isTextNote,
@@ -28,7 +35,7 @@ import {
 } from "./notes/paths";
 import { useNoteTabs, usePanelWidths, useStoredNumber, useStoredSet, useStoredState } from "./notes/state";
 import { TabBar, type NoteActions, type ViewMode } from "./notes/TabBar";
-import { TranslationOverlays, useSelectionTranslation } from "./notes/TranslationLayer";
+import { TranslationTooltip, useHoverTranslation } from "./notes/TranslationLayer";
 import type { InlineNoteTranslation } from "./notes/translation";
 import { VersionHistoryDialog, useVersionHistory } from "./notes/VersionHistoryDialog";
 import { useWikiComponents } from "./notes/wikiComponents";
@@ -57,7 +64,7 @@ export function NotesPage({
   // ---- Tree, tabs, layout -------------------------------------------------
   const [tree, setTree] = useState<TreeNode | null>(null);
   const {
-    tabs, setTabs, active, setActive, activeRef, openNewTab, pickInNewTab, openInTab, closeTab,
+    tabs, setTabs, active, setActive, activeRef, openNewTab, pickInNewTab, openInTab, closeTab, closeTabs,
   } = useNoteTabs({ detached, path });
   const [expanded, setExpanded] = useStoredSet("ws.expanded");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
@@ -86,7 +93,10 @@ export function NotesPage({
   const [banner, setBanner] = useState<string | null>(null);
   const [pendingHeading, setPendingHeading] = useState<string | null>(null);
   const [mentions, setMentions] = useState<NoteMentions | null>(null);
-  const [contextMenu, setContextMenu] = useState<TreeContext | null>(null);
+  /** The note or folder "Move to…" is choosing a folder for. */
+  const [moving, setMoving] = useState<{ path: string; type: ItemType } | null>(null);
+  /** No input while files are being renamed, moved or deleted. */
+  const [held, setHeld] = useState(false);
   const [inlineTranslation, setInlineTranslation] = useState<InlineNoteTranslation | null>(null);
   const [wholeNoteTranslating, setWholeNoteTranslating] = useState(false);
   const [split, setSplit] = useState<"right" | "down" | null>(null);
@@ -282,15 +292,6 @@ export function NotesPage({
     }
   };
 
-  const openExternalUrl = useCallback(async (url: string) => {
-    if ("__TAURI_INTERNALS__" in window) {
-      const { openUrl } = await import("@tauri-apps/plugin-opener");
-      await openUrl(url);
-    } else {
-      window.open(url, "_blank", "noopener,noreferrer");
-    }
-  }, []);
-
   /**
    * Follow a link from the open note: lecture files open in their app; notes
    * resolve like Obsidian (link map, vault root, then next to this note), and
@@ -349,7 +350,7 @@ export function NotesPage({
         if (ext && !["md", "markdown", "txt"].includes(ext)) return;
         const newPath = withExtension(currentDir + targetWithoutHeading);
         try {
-          await api.vaultSaveNote(newPath, `# ${stripExt(targetWithoutHeading)}\n\n`);
+          await api.vaultCreateNote(newPath, `# ${stripExt(targetWithoutHeading)}\n\n`);
           await refreshTree();
           flash(`Created "${newPath}".`);
           target = newPath;
@@ -387,7 +388,8 @@ export function NotesPage({
         }
         return `![[${item}]]`;
       });
-      const updated = `${note.content.trimEnd()}\n\n${links.join("\n")}\n`;
+      // The draft, not note.content: typing that isn't autosaved yet must stay.
+      const updated = `${draftRef.current.trimEnd()}\n\n${links.join("\n")}\n`;
       await api.vaultSaveNote(note.path, updated);
       await reload(note.path);
       flash(`Added ${paths.length} file link${paths.length === 1 ? "" : "s"}`);
@@ -413,21 +415,31 @@ export function NotesPage({
       return n;
     });
 
-  const newNote = async () => {
-    const name = window.prompt("New note (optionally Folder/Name):");
+  const exists = (path: string) => findNode(tree, path) !== null;
+
+  const newNote = async (folder = "") => {
+    const name = window
+      .prompt(folder ? `New note in “${basename(folder)}”:` : "New note (optionally Folder/Name):")
+      ?.trim();
     if (!name) return;
-    const p = withExtension(name.trim());
+    const p = withExtension(folder ? `${folder}/${name}` : name);
+    const existing = findNode(tree, p);
+    if (existing) {
+      openInTab(existing.path, true);
+      flash(`“${existing.name}” already exists, so it was opened instead.`);
+      return;
+    }
     try {
-      await api.vaultSaveNote(p, `# ${stripExt(basename(p))}\n\n`);
+      const { path } = await api.vaultCreateNote(p, `# ${stripExt(basename(p))}\n\n`);
       await refreshTree();
-      setExpanded((prev) => new Set([...prev, ...ancestorsOf(p)]));
-      openInTab(p, true);
+      setExpanded((prev) => new Set([...prev, ...ancestorsOf(path)]));
+      openInTab(path, true);
     } catch (e) {
       setError((e as Error).message);
     }
   };
 
-  const importLectureMaterials = async () => {
+  const importLectureMaterials = async (folder = "Lecture Materials") => {
     if (!("__TAURI_INTERNALS__" in window)) {
       flash("Lecture-material browsing is available in the desktop app.");
       return;
@@ -448,11 +460,11 @@ export function NotesPage({
           ? [selected]
           : [];
       if (!paths.length) return;
-      await api.vaultCreateFolder("Lecture Materials");
-      const imported = await api.vaultImport(paths, "Lecture Materials");
+      await api.vaultCreateFolder(folder);
+      const imported = await api.vaultImport(paths, folder);
       const scan = await api.scanVault();
       await refreshTree();
-      setExpanded((previous) => new Set([...previous, "Lecture Materials"]));
+      setExpanded((previous) => new Set([...previous, folder]));
       const legacyPpt = paths.some((item) => /\.ppt$/i.test(item));
       flash(
         `Added ${imported.count} lecture file${imported.count === 1 ? "" : "s"} and indexed ${scan.new + scan.updated}.` +
@@ -463,24 +475,28 @@ export function NotesPage({
     }
   };
 
-  const newFolder = async () => {
-    const name = window.prompt("New folder (optionally Parent/Child):");
+  const newFolder = async (parent = "") => {
+    const name = window
+      .prompt(parent ? `New folder in “${basename(parent)}”:` : "New folder (optionally Parent/Child):")
+      ?.trim();
     if (!name) return;
+    const p = parent ? `${parent}/${name}` : name;
     try {
-      await api.vaultCreateFolder(name.trim());
+      await api.vaultCreateFolder(p);
       await refreshTree();
-      setExpanded((prev) => new Set([...prev, name.trim(), ...ancestorsOf(name.trim())]));
+      setExpanded((prev) => new Set([...prev, p, ...ancestorsOf(p)]));
     } catch (e) {
       setError((e as Error).message);
     }
   };
 
-  /** Expand the tree down to the active note and scroll it into view. */
-  const reveal = () => {
-    if (active) {
-      setExpanded((prev) => new Set([...prev, ...ancestorsOf(active)]));
-      setTimeout(() => activeRowRef.current?.scrollIntoView({ block: "center" }), 50);
-    }
+  /** Expand the tree down to a note (the active one) and scroll it into view. */
+  const reveal = (path = active) => {
+    if (!path || isNewTab(path)) return;
+    setExpanded((prev) => new Set([...prev, ...ancestorsOf(path)]));
+    // The tree marks the active note, so that's the one it can scroll to.
+    if (path !== active) setActive(path);
+    setTimeout(() => activeRowRef.current?.scrollIntoView({ block: "center" }), 50);
   };
 
   const allFolders = tree ? collectFolders(tree) : [];
@@ -493,8 +509,9 @@ export function NotesPage({
     const stem = source.slice(0, -ext.length);
     let candidate = `${stem} copy${ext}`;
     let number = 2;
-    while (tabs.includes(candidate)) candidate = `${stem} copy ${number++}${ext}`;
+    while (exists(candidate)) candidate = `${stem} copy ${number++}${ext}`;
     try {
+      await settleDraft();
       const result = await api.vaultCopy(source, candidate);
       await refreshTree();
       openInTab(result.to, true);
@@ -504,53 +521,91 @@ export function NotesPage({
     }
   };
 
-  const deletePath = async (target: string) => {
-    if (!window.confirm(`Delete "${basename(target)}"?\nIt is moved to a backup (reversible).`)) return;
+  const isAt = (path: string, target: string) => path === target || path.startsWith(`${target}/`);
+
+  /** Save typing that isn't on disk yet. */
+  const settleDraft = async () => {
+    const open = noteRef.current;
+    if (!open || draftRef.current === open.content) return;
+    if (!(await saveRef.current(false))) throw new Error(`“${open.name}” couldn’t be saved, so nothing else was done.`);
+  };
+
+  /**
+   * Rename, move or delete files. Typing is saved first, and nothing can be
+   * typed until it's done: a later save would bring back the file at its old
+   * place, or undo the links that were just updated.
+   */
+  const rearrange = async (work: () => Promise<void>) => {
+    const focused = document.activeElement;
+    flushSync(() => setHeld(true));
     try {
-      await api.vaultDelete(target);
-      setTabs((previous) =>
-        previous.filter((tab) => tab !== target && !tab.startsWith(`${target}/`)),
-      );
-      if (activeRef.current === target || activeRef.current?.startsWith(`${target}/`)) {
-        setActive(null);
-      }
-      setExpanded((previous) => {
-        const next = new Set(previous);
-        [...next].forEach((folder) => {
-          if (folder === target || folder.startsWith(`${target}/`)) next.delete(folder);
-        });
-        return next;
-      });
-      await refreshTree();
-      flash("Deleted (backup kept)");
+      await settleDraft();
+      await work();
     } catch (e) {
       flash((e as Error).message);
+    } finally {
+      flushSync(() => setHeld(false));
+      if (document.activeElement === document.body && focused instanceof HTMLElement && focused.isConnected) {
+        focused.focus({ preventScroll: true });
+      }
     }
+  };
+
+  /** Links in the open note may have been updated on disk with a rename or move. */
+  const reloadUpdatedLinks = async (source: string, linksUpdated: number) => {
+    const open = noteRef.current;
+    if (linksUpdated && open && !isAt(open.path, source)) await reload(open.path);
+  };
+
+  /** Follow a renamed or moved note or folder in everything that points to it. */
+  const followMove = (from: string, to: string) => {
+    const moved = (path: string) =>
+      isAt(path, from) || path.startsWith(`${from}#`) ? `${to}${path.slice(from.length)}` : path;
+    const movedAll = (paths: Set<string>) => new Set([...paths].map(moved));
+    setTabs((previous) => previous.map(moved));
+    if (activeRef.current) setActive(moved(activeRef.current));
+    setSplitPath((path) => path && moved(path));
+    setExpanded(movedAll);
+    setBookmarks(movedAll);
+  };
+
+  const renamePath = async (source: string, type: ItemType) => {
+    const name = window.prompt(`Rename ${type === "folder" ? "folder" : "note"} to:`, basename(source))?.trim();
+    if (!name || name === basename(source)) return;
+    await rearrange(async () => {
+      const target = folderOf(source) + (type === "folder" ? name : withExtension(name));
+      const result = await api.vaultRename(source, target);
+      followMove(source, result.to);
+      await reloadUpdatedLinks(source, result.links_updated);
+      await refreshTree();
+      if (result.links_updated > 0) {
+        flash(`Updated links in ${result.links_updated} note${result.links_updated === 1 ? "" : "s"}.`);
+      }
+    });
+  };
+
+  const deletePath = async (target: string) => {
+    if (!window.confirm(`Delete "${basename(target)}"?\nIt is moved to a backup (reversible).`)) return;
+    await rearrange(async () => {
+      await api.vaultDelete(target);
+      closeTabs((tab) => isAt(tab, target));
+      if (splitPath && isAt(splitPath, target)) closeSplit();
+      setExpanded((previous) => new Set([...previous].filter((folder) => !isAt(folder, target))));
+      await refreshTree();
+      flash("Deleted (backup kept)");
+    });
   };
 
   const movePathToFolder = async (source: string, targetFolder: string) => {
     if (source === targetFolder || targetFolder.startsWith(`${source}/`)) return;
-    try {
+    await rearrange(async () => {
       const result = await api.vaultMove(source, targetFolder);
-      setTabs((previous) =>
-        previous.map((tab) =>
-          tab === source
-            ? result.to
-            : tab.startsWith(`${source}/`)
-              ? `${result.to}${tab.slice(source.length)}`
-              : tab,
-        ),
-      );
-      if (activeRef.current === source) setActive(result.to);
-      else if (activeRef.current?.startsWith(`${source}/`)) {
-        setActive(`${result.to}${activeRef.current.slice(source.length)}`);
-      }
+      followMove(source, result.to);
+      await reloadUpdatedLinks(source, result.links_updated);
       await refreshTree();
       setExpanded((previous) => new Set([...previous, targetFolder]));
       flash(`Moved to ${targetFolder || "vault root"}`);
-    } catch (error) {
-      flash((error as Error).message);
-    }
+    });
   };
 
   const treeDrag = useTreeDrag({
@@ -565,19 +620,25 @@ export function NotesPage({
   };
 
   // ---- Saving -----------------------------------------------------------------
-  const save = async (closeAfter = true, content = draft) => {
-    if (!note) return;
+  /** Resolves to false when the note could not be saved. */
+  const save = async (closeAfter = true, content = draft): Promise<boolean> => {
+    if (!note) return false;
+    // By the time the answer comes, another note can be open (and typed in).
+    const stillOpen = () => noteRef.current?.path === note.path;
     setSaving(true);
     setError(null);
     try {
       await api.vaultSaveNote(note.path, content);
       const fresh = await api.vaultNote(note.path);
-      setNote(fresh);
+      if (!stillOpen()) return true;
+      setNote((current) => (current?.path === note.path ? fresh : current));
       // Keep typing that landed while the save was in flight.
       setDraft((current) => (current === content ? fresh.content : current));
       if (closeAfter) setViewMode("read");
+      return true;
     } catch (e) {
-      setError((e as Error).message);
+      if (stillOpen()) setError((e as Error).message);
+      return false;
     } finally {
       setSaving(false);
     }
@@ -701,7 +762,7 @@ export function NotesPage({
   };
 
   // ---- Dialogs and panels ---------------------------------------------------------
-  const translation = useSelectionTranslation({ onMenuOpen: () => setContextMenu(null) });
+  const translation = useHoverTranslation();
 
   const organizer = useOrganizer({
     setError,
@@ -747,7 +808,7 @@ export function NotesPage({
       flash("Save this note before translating it");
       return;
     }
-    translation.closeAll();
+    translation.clearHover();
     setInlineTranslation(null);
     setWholeNoteTranslating(true);
     flash("Translating note into a new Chinese Markdown file...");
@@ -768,7 +829,7 @@ export function NotesPage({
     }
   };
 
-  const openSplit = (direction: "right" | "down", target = active) => {
+  const openSplit = (direction: "right" | "down", target: string | null = active) => {
     if (!target) return;
     setSplit(direction);
     setSplitPath(target);
@@ -795,6 +856,61 @@ export function NotesPage({
     }
   };
 
+  const openWindow = async (path: string) => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    try {
+      const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+      const label = `note-${Date.now()}`;
+      new WebviewWindow(label, {
+        url: `/?note=${encodeURIComponent(path)}&detached=1`,
+        title: basename(path),
+        width: 980,
+        height: 760,
+        center: true,
+      });
+    } catch (error) {
+      flash((error as Error).message);
+    }
+  };
+
+  /** `id` is a note's path, or "path#heading-id". */
+  const toggleBookmark = (id: string) => {
+    setBookmarks((previous) => {
+      const next = new Set(previous);
+      next.has(id) ? next.delete(id) : next.add(id);
+      return next;
+    });
+    flash(bookmarks.has(id) ? "Bookmark removed" : "Bookmarked");
+  };
+
+  const exportPdf = async (path: string) => {
+    await settleDraft();
+    const r = await api.vaultExportPdf(path);
+    flash(`Exported PDF: ${r.pdf}`);
+    const rel = `StudyCopilot/Exports/${stripExt(basename(path))}.pdf`;
+    api.vaultOpenExternal(rel).catch(() => {});
+  };
+
+  /** The note a [[link]] in the open note leads to, without asking the server. */
+  const resolveLink = (target: string) => {
+    const name = target.split("#")[0].replace(/^\.\//, "");
+    const known = linkMap[name.toLowerCase()];
+    if (known) return known;
+    const file = withExtension(name);
+    return (findNode(tree, file) ?? findNode(tree, folderOf(note?.path) + file))?.path ?? null;
+  };
+
+  /** Do several notes share this name? (Then a link needs the folder.) */
+  const isAmbiguous = (name: string) => {
+    let seen = 0;
+    const count = (node: TreeNode) => {
+      if (node.type === "file" && stripExt(node.name).toLowerCase() === name.toLowerCase()) seen += 1;
+      node.children?.forEach(count);
+    };
+    if (tree) count(tree);
+    return seen > 1;
+  };
+
   const actions: NoteActions = {
     save: () => void save(),
     translate: () => void translateWholeNote(),
@@ -805,43 +921,9 @@ export function NotesPage({
     toggleBacklinksInDocument: () => setBacklinksInDocument((value) => !value),
     reviewMentions: () => review.start(note?.name ?? ""),
     split: openSplit,
-    openNewWindow: async () => {
-      if (!active || !("__TAURI_INTERNALS__" in window)) return;
-      try {
-        const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-        const label = `note-${Date.now()}`;
-        new WebviewWindow(label, {
-          url: `/?note=${encodeURIComponent(active)}&detached=1`,
-          title: basename(active),
-          width: 980,
-          height: 760,
-          center: true,
-        });
-      } catch (error) {
-        flash((error as Error).message);
-      }
-    },
-    rename: onActive(async (current) => {
-      const name = window.prompt("Rename note to:", basename(current));
-      if (!name || name === basename(current)) return;
-      const to = withExtension(folderOf(current) + name);
-      const r = await api.vaultRename(current, to);
-      setTabs((p) => p.map((x) => (x === current ? r.to : x)));
-      setActive(r.to);
-      await refreshTree();
-      if (r.links_updated > 0) {
-        flash(`Updated links in ${r.links_updated} note${r.links_updated === 1 ? "" : "s"}.`);
-      }
-    }),
-    toggleBookmark: () => {
-      if (!active) return;
-      setBookmarks((previous) => {
-        const next = new Set(previous);
-        next.has(active) ? next.delete(active) : next.add(active);
-        return next;
-      });
-      flash(bookmarks.has(active) ? "Bookmark removed" : "Bookmarked");
-    },
+    openNewWindow: () => void (active && openWindow(active)),
+    rename: onActive((current) => renamePath(current, "file")),
+    toggleBookmark: () => active && toggleBookmark(active),
     merge: async () => {
       if (!active) return;
       const source = window.prompt("Vault-relative note to merge into this note:");
@@ -871,35 +953,69 @@ export function NotesPage({
         flash((error as Error).message);
       }
     },
-    exportPdf: onActive(async (current) => {
-      const r = await api.vaultExportPdf(current);
-      flash(`Exported PDF: ${r.pdf}`);
-      const rel = `StudyCopilot/Exports/${stripExt(basename(current))}.pdf`;
-      api.vaultOpenExternal(rel).catch(() => {});
-    }),
+    exportPdf: onActive(exportPdf),
     find: (mode) => findReplace.setMode(mode),
-    copyPath: async () => {
-      if (!actionable || !active) return;
-      try {
-        await navigator.clipboard.writeText(active);
-        flash("Path copied");
-      } catch {
-        flash(active);
-      }
-    },
+    copyPath: () => void (actionable && active && copyText(active, "Path copied")),
     versionHistory: () => void history.open(),
     localGraph: () => setShowLocalGraph(true),
     openExternal: onActive((current) => api.vaultOpenExternal(current)),
     revealInSystem: onActive((current) => api.vaultReveal(current)),
-    revealInTree: reveal,
-    remove: onActive(async (current) => {
-      if (!window.confirm(`Delete "${basename(current)}"?\nIt is moved to a backup (reversible).`)) return;
-      await api.vaultDelete(current);
-      closeTab(current);
-      await refreshTree();
-      flash("Deleted (backup kept)");
-    }),
+    revealInTree: () => reveal(),
+    remove: onActive(deletePath),
   };
+
+  // ---- Right-click menus ------------------------------------------------------------
+  const app = useAppActions();
+  const menus = createNoteMenus(
+    {
+      tabs,
+      openPath: actionable ? active : null,
+      viewMode,
+      sortDir,
+      allExpanded,
+      desktop: "__TAURI_INTERNALS__" in window,
+      actions,
+      open: openInTab,
+      openWindow: (path) => void openWindow(path),
+      split: openSplit,
+      closeSplit,
+      newTab: openNewTab,
+      closeTabs,
+      newNote: (folder) => void newNote(folder),
+      newFolder: (folder) => void newFolder(folder),
+      importMaterials: (folder) => void importLectureMaterials(folder),
+      rename: (path, type) => void renamePath(path, type),
+      move: (path, type) => setMoving({ path, type }),
+      duplicate: (path) => void duplicatePath(path),
+      exportPdf: (path) => void exportPdf(path).catch((e) => flash((e as Error).message)),
+      remove: (path) => void deletePath(path),
+      linkIntoOpenNote: (path) =>
+        void addLinksToCurrentNote([path]).catch((e) => flash((e as Error).message)),
+      isBookmarked: (id) => bookmarks.has(id),
+      toggleBookmark,
+      linkTo: (path, heading) => {
+        const name = stripExt(basename(path));
+        const link = isAmbiguous(name) ? `[[${stripExt(path)}|${name}]]` : wikilink(path);
+        return heading ? link.replace(/(?=\||\]\]$)/, () => `#${heading}`) : link;
+      },
+      resolveLink,
+      followLink: (target, newTab) => void openLinkedNote(target, newTab),
+      expandInside: (folder, open) => {
+        const node = findNode(tree, folder);
+        const inside = node ? [folder, ...collectFolders(node)] : [folder];
+        setExpanded((previous) => {
+          const next = new Set(previous);
+          inside.forEach((path) => (open ? next.add(path) : next.delete(path)));
+          return next;
+        });
+      },
+      toggleExpandAll,
+      setSort: setSortDir,
+      revealInTree: reveal,
+      organize: organizer.open,
+    },
+    app,
+  );
 
   const showToc = tocOpen && !!note;
   const paneProps = {
@@ -914,10 +1030,12 @@ export function NotesPage({
     backlinksInDocument,
     onOpenBacklink: (p: string) => openInTab(p, false),
     onNewSplitTab: newSplitTab,
+    menus,
   };
 
   return (
-    <div className="workspace">
+    // (React 18 doesn't know `inert` yet, so it goes in as a plain attribute.)
+    <div className="workspace" {...(held ? { inert: "" } : {})}>
       <FileTree
         tree={tree}
         open={treeOpen}
@@ -932,33 +1050,28 @@ export function NotesPage({
         activeRowRef={activeRowRef}
         onToggle={toggleFolder}
         onOpen={openInTab}
-        onContext={setContextMenu}
+        menus={menus}
         onDragGesture={treeDrag.start}
         onDropToRoot={(source) => void movePathToFolder(source, "")}
-        onNewNote={newNote}
-        onNewFolder={newFolder}
-        onImportLectures={importLectureMaterials}
+        onNewNote={() => void newNote()}
+        onNewFolder={() => void newFolder()}
+        onImportLectures={() => void importLectureMaterials()}
         onToggleSort={() => setSortDir((d) => (d === "asc" ? "desc" : "asc"))}
-        onReveal={reveal}
+        onReveal={() => reveal()}
         onToggleExpandAll={toggleExpandAll}
         onOpenBookmark={openBookmark}
         onOrganize={organizer.open}
       />
 
-      {contextMenu && (
-        <TreeContextMenu
-          context={contextMenu}
-          onClose={() => setContextMenu(null)}
-          onOpen={openInTab}
-          onCopyPath={(p) => {
-            navigator.clipboard.writeText(p);
-            flash("Path copied");
-          }}
-          onDuplicate={(p) => void duplicatePath(p)}
-          onDelete={(p) => void deletePath(p)}
+      {moving && (
+        <FolderPicker
+          moving={moving}
+          folders={allFolders}
+          onPick={(folder) => void movePathToFolder(moving.path, folder)}
+          onClose={() => setMoving(null)}
         />
       )}
-      <TranslationOverlays translation={translation} onCopied={() => flash("Translation copied")} />
+      <TranslationTooltip tooltip={translation.tooltip} />
       <OrganizerDialog organizer={organizer} />
       <BacklinkReviewDialog review={review} onOpenNote={(p) => openInTab(p, true)} />
       <VersionHistoryDialog history={history} path={active} />
@@ -994,6 +1107,7 @@ export function NotesPage({
           backlinksInDocument={backlinksInDocument}
           bookmarked={!!active && bookmarks.has(active)}
           actions={actions}
+          menus={menus}
           split={split}
           splitNote={splitNote}
           onCloseSplit={closeSplit}
@@ -1013,7 +1127,7 @@ export function NotesPage({
             </div>
           )}
           {isNewTab(active) ? (
-            <NewTabPicker onPick={pickInNewTab} />
+            <NewTabPicker onPick={pickInNewTab} onContext={menus.listed} />
           ) : !note ? (
             <div className="muted">Select a note from the tree, or press + for a new tab.</div>
           ) : (
@@ -1034,7 +1148,7 @@ export function NotesPage({
                       <button className="tab-close icon-btn" title="Close split" onClick={closeSplit}>×</button>
                     </div>}
                     <div className="note-pane">
-                      <NewTabPicker onPick={(selected) => setSplitPath(selected)} />
+                      <NewTabPicker onPick={(selected) => setSplitPath(selected)} onContext={menus.listed} />
                     </div>
                   </div>
                 </>
@@ -1054,6 +1168,7 @@ export function NotesPage({
         mentions={mentions}
         onOpen={openInTab}
         onLinkMention={(group, m) => void linkUnlinkedMention(group, m)}
+        menus={menus}
       />
       {showLocalGraph && active && (
         <Suspense fallback={null}>
@@ -1064,6 +1179,7 @@ export function NotesPage({
               openInTab(p, true);
               setShowLocalGraph(false);
             }}
+            onContext={menus.listed}
             onClose={() => setShowLocalGraph(false)}
           />
         </Suspense>
