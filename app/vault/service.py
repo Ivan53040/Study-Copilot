@@ -618,17 +618,75 @@ def _rewrite_links_to(from_rel: str, to_rel: str, settings: Settings) -> int:
     return changed
 
 
+def _rewrite_folder_links(
+    notes: list[str], from_rel: str, to_rel: str, settings: Settings
+) -> int:
+    """Retarget ``[[Folder/Note]]`` path links after a folder rename.
+
+    ``notes`` are the ones that used such a link before the move, so only they
+    are read; the ones inside the folder have moved with it.
+    """
+    pattern = re.compile(rf"(\[\[\s*){re.escape(from_rel)}/", re.IGNORECASE)
+    changed = 0
+    for rel in notes:
+        if rel.startswith(f"{from_rel}/"):
+            rel = f"{to_rel}{rel[len(from_rel):]}"
+        try:
+            _, text = _read_note_file(rel, settings)
+            new_text, hits = pattern.subn(lambda m: f"{m.group(1)}{to_rel}/", text)
+            if hits:
+                write_note(rel, new_text, settings)
+                changed += 1
+        except (OSError, PathSecurityError):
+            continue
+    return changed
+
+
+def _rename_folder(src: Path, from_rel: str, to_rel: str, settings: Settings) -> dict:
+    root = _vault_root(settings)
+    if not settings.workspace.allow_edit:
+        raise PathSecurityError("Editing is disabled.")
+    dst = (root / to_rel).resolve()
+    if not is_in_vault(dst, settings) or dst == root:
+        raise PathSecurityError(f"Folder not allowed: {to_rel}")
+    from_rel = src.relative_to(root).as_posix()
+    new_rel = dst.relative_to(root).as_posix()
+    if src == root or "StudyCopilot" in (*Path(from_rel).parts, *Path(new_rel).parts):
+        raise PathSecurityError("System folders cannot be renamed.")
+    if dst.exists():
+        raise FileExistsError(f"Target already exists: {to_rel}")
+    if dst.is_relative_to(src):
+        raise PathSecurityError("A folder cannot be moved inside itself.")
+    prefix = f"{from_rel}/".lower()
+    linking = [
+        rel
+        for rel, targets in _link_graph(settings)[1].items()
+        if any(target.strip().lower().startswith(prefix) for target in targets)
+    ]
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(src), str(dst))
+    links_updated = _rewrite_folder_links(linking, from_rel, new_rel, settings)
+    logger.info(
+        "Renamed folder %s -> %s (links updated in %d notes)", from_rel, new_rel, links_updated
+    )
+    return {"from": from_rel, "to": new_rel, "links_updated": links_updated}
+
+
 @_gated
 def rename_note(
     from_rel: str, to_rel: str, settings: Settings | None = None
 ) -> dict:
-    """Rename/move a note within the vault (text files only).
+    """Rename/move a note (text files only) or a folder within the vault.
 
     When the note's name changes, wikilinks across the vault are retargeted
-    to the new name (Obsidian's "update internal links" behavior).
+    to the new name (Obsidian's "update internal links" behavior); renaming a
+    folder does the same for links that spell out the folder.
     """
     settings = settings or get_settings()
     root = _vault_root(settings)
+    folder = assert_workspace_readable(root / from_rel, settings)
+    if folder.is_dir():
+        return _rename_folder(folder, from_rel, to_rel, settings)
     src = assert_workspace_writable(root / from_rel, settings)
     if not src.exists():
         raise FileNotFoundError(f"Note not found: {from_rel}")
@@ -870,8 +928,10 @@ def _open_in_os(path: Path, *, reveal: bool = False) -> None:
     """Open a file in its default app, or show it in Finder / Explorer / the file manager."""
     if sys.platform == "win32":
         if reveal:
-            # explorer often returns a non-zero exit even on success; don't check it.
-            subprocess.Popen(["explorer", f"/select,{path}"])
+            # One string, with only the path quoted: quoted as a list argument
+            # ("/select,C:\\a b"), explorer opens Documents for paths with spaces.
+            # It often returns a non-zero exit even on success; don't check it.
+            subprocess.Popen(f'explorer /select,"{path}"')
         else:
             os.startfile(str(path))  # noqa: S606 - desktop app, user-initiated
     elif sys.platform == "darwin":
@@ -880,25 +940,32 @@ def _open_in_os(path: Path, *, reveal: bool = False) -> None:
         subprocess.Popen(["xdg-open", str(path.parent if reveal else path)])
 
 
+def _existing_source(path: str, settings: Settings) -> Path:
+    """A vault-relative path, or the absolute path of an indexed source
+    (lecture and past-paper folders can be outside the vault)."""
+    supplied = Path(path).expanduser()
+    vault_path = _vault_root(settings) / supplied  # an absolute path replaces the root
+    p = (
+        assert_readable(supplied, settings)
+        if supplied.is_absolute() and not is_in_vault(vault_path, settings)
+        else assert_workspace_readable(vault_path, settings)
+    )
+    if not p.exists():
+        raise FileNotFoundError(f"Source not found: {path}")
+    return p
+
+
 def reveal_note(relpath: str, settings: Settings | None = None) -> dict:
-    """Show the note in the OS file manager."""
+    """Show a note, folder or indexed source in the OS file manager."""
     settings = settings or get_settings()
-    p = assert_workspace_readable(_vault_root(settings) / relpath, settings)
-    _open_in_os(p, reveal=True)
+    _open_in_os(_existing_source(relpath, settings), reveal=True)
     return {"revealed": relpath}
 
 
 def open_external(relpath: str, settings: Settings | None = None) -> dict:
     """Open an approved vault or indexed external source in its default app."""
     settings = settings or get_settings()
-    supplied = Path(relpath).expanduser()
-    p = (
-        assert_readable(supplied, settings)
-        if supplied.is_absolute()
-        else assert_workspace_readable(_vault_root(settings) / supplied, settings)
-    )
-    if not p.exists():
-        raise FileNotFoundError(f"Source not found: {relpath}")
+    p = _existing_source(relpath, settings)
     _open_in_os(p)
     return {"opened": str(p)}
 

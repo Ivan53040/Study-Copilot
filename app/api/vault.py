@@ -314,6 +314,8 @@ def post_reveal(req: PathReq, settings: Settings = Depends(get_settings)) -> dic
         return reveal_note(req.path, settings)
     except PathSecurityError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.post("/open-external")
@@ -322,6 +324,8 @@ def post_open(req: PathReq, settings: Settings = Depends(get_settings)) -> dict:
         return open_external(req.path, settings)
     except PathSecurityError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.post("/export-pdf")
