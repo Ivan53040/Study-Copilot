@@ -319,6 +319,13 @@ from then on.
   interface first (`npm run build:web`, needs Node.js).
 - Logs: `data/launcher.log`, `data/launcher-backend.log`,
   `data/launcher-build.log`.
+- The desktop shortcut runs `scripts/launcher.pyw`, which opens the window in
+  well under two seconds; `scripts/launcher.ps1` takes over when the interface
+  has to be rebuilt, the app is already open or something is wrong. The first
+  start after an update is slower: it saves the loaded Python modules to
+  `data/startup-modules.bin` for the next ones (safe to delete).
+- `python scripts/bench_startup.py` measures the start-up time in a sandbox,
+  without touching or syncing your notes.
 
 The sync scripts treat any Study Copilot backend on ports 8765 (older desktop
 builds), 8766 (`scripts\restart_dev.cmd`), 8767 (launcher) or 8768 (desktop

@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import fitz
-
 from app.config.settings import Settings
 from app.security.paths import assert_readable
 
 
 def render_page(path: str | Path, page_number: int, settings: Settings) -> bytes:
+    import fitz  # on first use, it slows down app start-up
+
     source = assert_readable(path, settings)
     if source.suffix.lower() in {".pptx", ".ppt"}:
         # Reuse the existing PowerPoint-to-PDF preview and its content cache.

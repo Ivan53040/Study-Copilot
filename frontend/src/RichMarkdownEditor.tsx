@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { marked } from "marked";
 import TurndownService from "turndown";
 import { gfm } from "turndown-plugin-gfm";
+import katex from "katex";
+import "katex/dist/katex.min.css";
 
 interface RichMarkdownEditorProps {
   value: string;
@@ -58,6 +60,65 @@ marked.use({
   ],
 });
 
+// Math: ```latex / ```math / ```tex blocks, $$...$$, \[...\], $...$ and \(...\)
+// show as KaTeX formulas. Each one is a locked (non-editable) element that
+// keeps its exact markdown source, so saving writes the formula back unchanged.
+const MATH_FENCE_LANGS = new Set(["latex", "math", "tex", "katex"]);
+
+function mathHtml(source: string, formula: string, display: boolean) {
+  const rendered = katex.renderToString(formula.trim(), { displayMode: display, throwOnError: false });
+  const tag = display ? "div" : "span";
+  return `<${tag} class="rich-math${display ? " rich-math-block" : ""}" contenteditable="false" data-math-src="${escapeHtml(source)}">${rendered}</${tag}>`;
+}
+
+marked.use({
+  renderer: {
+    code(token) {
+      const lang = (token.lang || "").trim().toLowerCase();
+      if (!MATH_FENCE_LANGS.has(lang)) return false;
+      // Blank lines split several formulas, as in the reading view.
+      const formulas = token.text.split(/\n\s*\n/).map((part) => part.trim()).filter(Boolean);
+      const rendered = formulas
+        .map((formula) => katex.renderToString(formula, { displayMode: true, throwOnError: false }))
+        .join("");
+      return `<div class="rich-math rich-math-block" contenteditable="false" data-math-src="${escapeHtml(token.raw.trim())}">${rendered}</div>\n`;
+    },
+  },
+  extensions: [
+    {
+      name: "mathBlock",
+      level: "block",
+      start: (source) => source.match(/\$\$|\\\[/)?.index,
+      tokenizer(source) {
+        const match = /^(?:\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\])[ \t]*(?:\n|$)/.exec(source);
+        if (!match) return;
+        return { type: "mathBlock", raw: match[0], text: match[1] ?? match[2] };
+      },
+      renderer(token) {
+        const value = token as unknown as { raw: string; text: string };
+        return mathHtml(value.raw.trim(), value.text, true) + "\n";
+      },
+    },
+    {
+      name: "mathInline",
+      level: "inline",
+      start: (source) => source.match(/\$|\\\(/)?.index,
+      tokenizer(source) {
+        const match =
+          /^\$\$([^$]+?)\$\$/.exec(source) ||
+          /^\$(?![\s$])([^$\n]+?)(?<!\s)\$(?!\d)/.exec(source) ||
+          /^\\\(([\s\S]+?)\\\)/.exec(source);
+        if (!match) return;
+        return { type: "mathInline", raw: match[0], text: match[1], display: match[0].startsWith("$$") };
+      },
+      renderer(token) {
+        const value = token as unknown as { raw: string; text: string; display: boolean };
+        return mathHtml(value.raw, value.text, value.display);
+      },
+    },
+  ],
+});
+
 function splitFrontmatter(raw: string) {
   const match = /^(---\r?\n[\s\S]*?\r?\n---\r?\n)([\s\S]*)$/.exec(raw);
   return match
@@ -90,6 +151,14 @@ const turndown = new TurndownService({
 });
 turndown.use(gfm);
 
+turndown.addRule("math", {
+  filter: (node) => node instanceof HTMLElement && node.hasAttribute("data-math-src"),
+  replacement: (_content, node) => {
+    const element = node as HTMLElement;
+    const source = element.getAttribute("data-math-src") || "";
+    return element.classList.contains("rich-math-block") ? `\n\n${source}\n\n` : source;
+  },
+});
 turndown.addRule("highlight", {
   filter: ["mark"],
   replacement: (content) => `==${content}==`,

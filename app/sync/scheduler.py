@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 
 from app.config.settings import Settings
 from app.logging_config import get_logger
+from app.startup import warmup_delay
+from app.sync.gate import VAULT_LOCK
 from app.sync.service import run_sync
 
 logger = get_logger("sync.scheduler")
@@ -45,6 +47,13 @@ class SyncScheduler:
         """Run one sync immediately and retain its result for the status API."""
         self._run_once()
 
+    def _run_startup_sync(self) -> None:
+        # Hold the vault from the start: a write made during the delay still
+        # waits for this sync. (The lock is reentrant, run_sync takes it again.)
+        with VAULT_LOCK:
+            if not self._stop.wait(warmup_delay()):
+                self._run_once()
+
     def run_once_in_background(self) -> None:
         """Kick off the startup sync without blocking app startup.
 
@@ -55,7 +64,7 @@ class SyncScheduler:
         if self._startup_thread and self._startup_thread.is_alive():
             return
         self._startup_thread = threading.Thread(
-            target=self._run_once, name="icloud-sync-startup", daemon=True
+            target=self._run_startup_sync, name="icloud-sync-startup", daemon=True
         )
         self._startup_thread.start()
         logger.info("Startup sync running in the background (mode=%s)", self.settings.sync.mode)

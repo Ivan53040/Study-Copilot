@@ -67,7 +67,7 @@ def test_openai_adapter_sends_bearer_header(monkeypatch):
             {"choices": [{"message": {"content": "hi from gpt"}}]}
         )
 
-    monkeypatch.setattr(chat_module.httpx, "post", fake_post)
+    monkeypatch.setattr("httpx.post", fake_post)
 
     adapter = OpenAIChatAdapter(
         base_url="https://api.openai.com/v1", model="gpt-4o-mini", api_key="sk-test"
@@ -95,7 +95,7 @@ def test_lmstudio_adapter_sends_no_auth_header(monkeypatch):
         captured["headers"] = headers
         return _FakeResponse({"choices": [{"message": {"content": "ok"}}]})
 
-    monkeypatch.setattr(chat_module.httpx, "post", fake_post)
+    monkeypatch.setattr("httpx.post", fake_post)
 
     adapter = LMStudioChatAdapter(base_url="http://localhost:1234/v1", model="local")
     adapter.generate([ChatMessage(role="user", content="hello")])
@@ -109,7 +109,7 @@ def test_lmstudio_adapter_sends_page_image(monkeypatch):
         captured["messages"] = json["messages"]
         return _FakeResponse({"choices": [{"message": {"content": "seen"}}]})
 
-    monkeypatch.setattr(chat_module.httpx, "post", fake_post)
+    monkeypatch.setattr("httpx.post", fake_post)
     adapter = LMStudioChatAdapter(base_url="http://localhost:1234/v1", model="vision")
     adapter.generate([image_message("Inspect page", b"png")])
     assert captured["messages"][0]["content"][1]["image_url"]["url"].endswith("cG5n")
@@ -132,7 +132,7 @@ def test_lmstudio_adapter_can_send_extra_payload(monkeypatch):
         captured["json"] = json
         return _FakeResponse({"choices": [{"message": {"content": "ok"}}]})
 
-    monkeypatch.setattr(chat_module.httpx, "post", fake_post)
+    monkeypatch.setattr("httpx.post", fake_post)
 
     adapter = LMStudioChatAdapter(
         base_url="http://localhost:1234/v1",
@@ -151,7 +151,7 @@ def test_factory_can_override_request_timeout(monkeypatch, tmp_path):
         captured["timeout"] = timeout
         return _FakeResponse({"choices": [{"message": {"content": "ok"}}]})
 
-    monkeypatch.setattr(chat_module.httpx, "post", fake_post)
+    monkeypatch.setattr("httpx.post", fake_post)
 
     settings = Settings(vault=VaultConfig(root=tmp_path))
     adapter = get_chat_adapter(settings, task="wiki", timeout=900)

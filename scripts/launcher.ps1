@@ -1,106 +1,141 @@
-# Study Copilot one-click launcher (Windows).
+# Study Copilot one-click launcher (Windows): the thorough one.
 #
-#   1. Starts the backend on http://127.0.0.1:8767. In this mode it also serves
-#      the built interface (frontend\dist-web), so no dev server is needed.
-#   2. Opens it in its own app window (Microsoft Edge or Chrome "app mode":
-#      no tabs or address bar).
-#   3. When that window is closed, stops the backend and runs one vault sync,
-#      like the packaged desktop app does.
+# A normal start doesn't come here: the shortcut runs launcher.pyw, a single
+# Python process that is up faster than PowerShell (see launcher_backend.py).
+# That hands over to this script when there is more to do:
 #
-# The interface is rebuilt automatically (npm run build:web) whenever the
-# frontend source is newer than the last build. The first run also puts a
+#   * The interface source is newer than the last build: rebuild it first
+#     (npm run build:web), with a small "Updating..." window.
+#   * The app is already running: open another window.
+#   * Edge and Chrome were not found: use the default browser.
+#   * Another program holds the port, or the .venv is missing: say so.
+#
+# It then starts the backend on http://127.0.0.1:8767, opens the app window
+# (Edge or Chrome "app mode") while that is still loading, and when the window
+# is closed, stops the backend and runs one vault sync. It also puts a
 # "Study Copilot" shortcut on the desktop.
 #
-# Start it with "Study Copilot.cmd" in the project folder, or the shortcut.
 # Logs: data\launcher.log, data\launcher-backend.log, data\launcher-build.log
+#
+# Start-up time matters here (measure it with scripts\bench_startup.py). Until
+# the window is open this script calls .NET directly: the first use of cmdlets
+# such as Start-Process or Get-ChildItem loads whole PowerShell modules.
 
 $ErrorActionPreference = 'Stop'
 
 $Port       = 8767
-$Root       = Split-Path -Parent $PSScriptRoot
+$Root       = [IO.Path]::GetDirectoryName($PSScriptRoot)
 $AppUrl     = "http://127.0.0.1:$Port/"
 $HealthUrl  = "http://127.0.0.1:$Port/health"
-$Frontend   = Join-Path $Root 'frontend'
-$WebDir     = Join-Path $Frontend 'dist-web'
-$DataDir    = Join-Path $Root 'data'
-$ProfileDir = Join-Path $DataDir 'app-window'
-$LogFile    = Join-Path $DataDir 'launcher.log'
-$BackendLog = Join-Path $DataDir 'launcher-backend.log'
-$BuildLog   = Join-Path $DataDir 'launcher-build.log'
-$Python     = Join-Path $Root '.venv\Scripts\python.exe'
-$PythonW    = Join-Path $Root '.venv\Scripts\pythonw.exe'
-$SyncScript = Join-Path $Root 'scripts\sync_standalone.py'
-$Icon       = Join-Path $Frontend 'src-tauri\icons\icon.ico'
+$Frontend   = "$Root\frontend"
+$WebDir     = "$Frontend\dist-web"
+$DataDir    = "$Root\data"
+$ProfileDir = "$DataDir\app-window"
+$LogFile    = "$DataDir\launcher.log"
+$BackendLog = "$DataDir\launcher-backend.log"
+$BuildLog   = "$DataDir\launcher-build.log"
+$Python     = "$Root\.venv\Scripts\python.exe"
+$PythonW    = "$Root\.venv\Scripts\pythonw.exe"
+$SyncScript = "$Root\scripts\sync_standalone.py"
+$Icon       = "$Frontend\src-tauri\icons\icon.ico"
 
-New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+[void][IO.Directory]::CreateDirectory($DataDir)
 
 function Write-Log([string]$Message) {
-    $line = '{0} {1}' -f (Get-Date -Format s), $Message
-    Add-Content -Path $LogFile -Value $line -Encoding UTF8
+    $line = "{0} {1}`r`n" -f [datetime]::Now.ToString('s'), $Message
+    [IO.File]::AppendAllText($LogFile, $line)
 }
-
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-[System.Windows.Forms.Application]::EnableVisualStyles()
 
 # ---- small "Starting..." window -------------------------------------------
+# Only shown when starting takes a while (see Wait-Backend) or the interface
+# has to be rebuilt.
 
-$splash = New-Object System.Windows.Forms.Form
-$splash.Text = 'Study Copilot'
-$splash.FormBorderStyle = 'None'
-$splash.StartPosition = 'CenterScreen'
-$splash.Size = New-Object System.Drawing.Size(380, 118)
-$splash.BackColor = [System.Drawing.Color]::FromArgb(250, 249, 245)
-$splash.ShowInTaskbar = $true
-if (Test-Path $Icon) { $splash.Icon = New-Object System.Drawing.Icon($Icon) }
+$splash = $null
+$status = $null
 
-$accent = New-Object System.Windows.Forms.Panel
-$accent.Dock = 'Left'
-$accent.Width = 5
-$accent.BackColor = [System.Drawing.Color]::FromArgb(217, 119, 87)
+function Show-Splash([string]$Text) {
+    if ($script:splash) { $script:status.Text = $Text; Update-Splash; return }
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    [System.Windows.Forms.Application]::EnableVisualStyles()
 
-$title = New-Object System.Windows.Forms.Label
-$title.Text = 'Study Copilot'
-$title.Font = New-Object System.Drawing.Font('Georgia', 17)
-$title.ForeColor = [System.Drawing.Color]::FromArgb(31, 30, 29)
-$title.AutoSize = $true
-$title.Location = New-Object System.Drawing.Point(26, 22)
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = 'Study Copilot'
+    $form.FormBorderStyle = 'None'
+    $form.StartPosition = 'CenterScreen'
+    $form.Size = New-Object System.Drawing.Size(380, 118)
+    $form.BackColor = [System.Drawing.Color]::FromArgb(250, 249, 245)
+    $form.ShowInTaskbar = $true
+    $form.TopMost = $true
+    if (Test-Path $Icon) { $form.Icon = New-Object System.Drawing.Icon($Icon) }
 
-$status = New-Object System.Windows.Forms.Label
-$status.Text = 'Starting...'
-$status.Font = New-Object System.Drawing.Font('Segoe UI', 10)
-$status.ForeColor = [System.Drawing.Color]::FromArgb(116, 114, 107)
-$status.AutoSize = $true
-$status.Location = New-Object System.Drawing.Point(28, 68)
+    $accent = New-Object System.Windows.Forms.Panel
+    $accent.Dock = 'Left'
+    $accent.Width = 5
+    $accent.BackColor = [System.Drawing.Color]::FromArgb(217, 119, 87)
 
-$splash.Controls.Add($title)
-$splash.Controls.Add($status)
-$splash.Controls.Add($accent)
+    $title = New-Object System.Windows.Forms.Label
+    $title.Text = 'Study Copilot'
+    $title.Font = New-Object System.Drawing.Font('Georgia', 17)
+    $title.ForeColor = [System.Drawing.Color]::FromArgb(31, 30, 29)
+    $title.AutoSize = $true
+    $title.Location = New-Object System.Drawing.Point(26, 22)
 
-function Set-Status([string]$Text) {
-    $status.Text = $Text
-    [System.Windows.Forms.Application]::DoEvents()
+    $label = New-Object System.Windows.Forms.Label
+    $label.Text = $Text
+    $label.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+    $label.ForeColor = [System.Drawing.Color]::FromArgb(116, 114, 107)
+    $label.AutoSize = $true
+    $label.Location = New-Object System.Drawing.Point(28, 68)
+
+    $form.Controls.Add($title)
+    $form.Controls.Add($label)
+    $form.Controls.Add($accent)
+    $script:splash = $form
+    $script:status = $label
+    $form.Show()
+    Update-Splash
 }
 
-function Wait-Briefly([int]$Milliseconds) {
-    $until = (Get-Date).AddMilliseconds($Milliseconds)
-    while ((Get-Date) -lt $until) {
-        [System.Windows.Forms.Application]::DoEvents()
-        Start-Sleep -Milliseconds 50
-    }
+function Update-Splash {
+    if ($script:splash) { [System.Windows.Forms.Application]::DoEvents() }
+}
+
+function Close-Splash {
+    if ($script:splash) { $script:splash.Close(); $script:splash = $null }
 }
 
 # ---- helpers ----------------------------------------------------------------
 
-function Test-Backend {
+function Test-PortInUse {
+    # Reads the system's table of listeners. Connecting to a closed port instead
+    # takes Windows about two seconds to refuse.
+    foreach ($listener in [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()) {
+        if ($listener.Port -eq $Port) { return $true }
+    }
+    return $false
+}
+
+function Test-Backend([int]$TimeoutSeconds, $Process, [switch]$Splash) {
     # True only when Study Copilot answers on our port (not some other program).
+    # A backend that is still loading answers as soon as it is done.
+    $clock = [Diagnostics.Stopwatch]::StartNew()
     try {
-        $request = [System.Net.WebRequest]::Create($HealthUrl)
-        $request.Timeout = 2000
+        $request = [Net.WebRequest]::Create($HealthUrl)
         $request.Proxy = $null
-        $response = $request.GetResponse()
+        $pending = $request.BeginGetResponse($null, $null)
+        while (-not $pending.IsCompleted) {
+            if ($clock.Elapsed.TotalSeconds -gt $TimeoutSeconds -or ($Process -and $Process.HasExited)) {
+                $request.Abort()
+                return $false
+            }
+            if ($Splash -and $clock.ElapsedMilliseconds -gt 2000) { Show-Splash 'Starting...' }
+            Update-Splash
+            [Threading.Thread]::Sleep(30)
+        }
+        $response = $request.EndGetResponse($pending)
         try {
-            $reader = New-Object System.IO.StreamReader($response.GetResponseStream())
+            $reader = [IO.StreamReader]::new($response.GetResponseStream())
             return ($reader.ReadToEnd() -match '"vault_root"')
         } finally {
             $response.Close()
@@ -113,30 +148,29 @@ function Test-Backend {
 function Get-NewestWriteTime([string[]]$Paths) {
     $newest = [datetime]::MinValue
     foreach ($path in $Paths) {
-        if (-not (Test-Path $path)) { continue }
-        if (Test-Path $path -PathType Container) {
-            foreach ($file in (Get-ChildItem -Path $path -Recurse -File)) {
-                if ($file.LastWriteTimeUtc -gt $newest) { $newest = $file.LastWriteTimeUtc }
-            }
-        } else {
-            $time = (Get-Item $path).LastWriteTimeUtc
-            if ($time -gt $newest) { $newest = $time }
+        if ([IO.Directory]::Exists($path)) {
+            $files = [IO.DirectoryInfo]::new($path).EnumerateFiles('*', [IO.SearchOption]::AllDirectories)
+        } elseif ([IO.File]::Exists($path)) {
+            $files = @([IO.FileInfo]::new($path))
+        } else { continue }
+        foreach ($file in $files) {
+            if ($file.LastWriteTimeUtc -gt $newest) { $newest = $file.LastWriteTimeUtc }
         }
     }
     return $newest
 }
 
 function Update-InterfaceIfNeeded {
-    $builtIndex = Join-Path $WebDir 'index.html'
+    $builtIndex = "$WebDir\index.html"
     $sources = @(
-        (Join-Path $Frontend 'src'),
-        (Join-Path $Frontend 'public'),
-        (Join-Path $Frontend 'index.html'),
-        (Join-Path $Frontend 'package.json'),
-        (Join-Path $Frontend 'vite.config.ts')
+        "$Frontend\src",
+        "$Frontend\public",
+        "$Frontend\index.html",
+        "$Frontend\package.json",
+        "$Frontend\vite.config.ts"
     )
-    if (Test-Path $builtIndex) {
-        $builtAt = (Get-Item $builtIndex).LastWriteTimeUtc
+    if ([IO.File]::Exists($builtIndex)) {
+        $builtAt = [IO.File]::GetLastWriteTimeUtc($builtIndex)
         if ((Get-NewestWriteTime $sources) -le $builtAt) { return }
     }
     $npm = Get-Command npm.cmd -ErrorAction SilentlyContinue
@@ -147,28 +181,40 @@ function Update-InterfaceIfNeeded {
         }
         throw "Node.js (npm) was not found, so the interface can't be built. Install Node.js, then try again."
     }
-    Set-Status 'Updating the interface (can take a minute)...'
+    Show-Splash 'Updating the interface (can take a minute)...'
     Write-Log 'Building the interface (npm run build:web)'
     $command = '/c ""{0}" run build:web > "{1}" 2>&1"' -f $npm.Source, $BuildLog
     $build = Start-Process -FilePath $env:ComSpec -ArgumentList $command `
         -WorkingDirectory $Frontend -WindowStyle Hidden -PassThru
-    while (-not $build.HasExited) { Wait-Briefly 200 }
+    while (-not $build.HasExited) { Update-Splash; Start-Sleep -Milliseconds 50 }
     if ($build.ExitCode -ne 0 -or -not (Test-Path $builtIndex)) {
         throw 'Building the interface failed. Details: data\launcher-build.log'
     }
+    Show-Splash 'Starting...'
+}
+
+function Start-Hidden([string]$Program, [string]$Arguments) {
+    $info = [Diagnostics.ProcessStartInfo]::new($Program, $Arguments)
+    $info.WorkingDirectory = $Root
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    return [Diagnostics.Process]::Start($info)
 }
 
 function Start-Backend {
-    if (-not (Test-Path $Python)) {
+    if (-not [IO.File]::Exists($Python)) {
         throw "Python environment not found (.venv). Set it up first, see README.md."
     }
     $env:STUDY_COPILOT_WEB_DIR = $WebDir
-    $command = '/c ""{0}" -m uvicorn app.main:app --host 127.0.0.1 --port {1} --log-level warning > "{2}" 2>&1"' -f `
-        $Python, $Port, $BackendLog
-    $process = Start-Process -FilePath $env:ComSpec -ArgumentList $command `
-        -WorkingDirectory $Root -WindowStyle Hidden -PassThru
-    Write-Log "Started backend (cmd pid $($process.Id)) on port $Port"
+    $process = Start-Hidden $Python ('"{0}\launcher_backend.py" {1} "{2}"' -f $PSScriptRoot, $Port, $BackendLog)
+    Write-Log "Started backend (pid $($process.Id)) on port $Port"
     return $process
+}
+
+function Get-BackendError {
+    $tail = ''
+    if (Test-Path $BackendLog) { $tail = (Get-Content $BackendLog -Tail 12) -join "`n" }
+    return "The backend stopped while starting.`n`n$tail"
 }
 
 function Stop-Backend($Process) {
@@ -181,12 +227,12 @@ function Find-AppBrowser {
     $candidates = @()
     foreach ($base in @(${env:ProgramFiles(x86)}, $env:ProgramFiles, $env:LOCALAPPDATA)) {
         if ($base) {
-            $candidates += (Join-Path $base 'Microsoft\Edge\Application\msedge.exe')
-            $candidates += (Join-Path $base 'Google\Chrome\Application\chrome.exe')
+            $candidates += "$base\Microsoft\Edge\Application\msedge.exe"
+            $candidates += "$base\Google\Chrome\Application\chrome.exe"
         }
     }
     foreach ($candidate in $candidates) {
-        if (Test-Path $candidate) { return $candidate }
+        if ([IO.File]::Exists($candidate)) { return $candidate }
     }
     foreach ($name in @('msedge.exe', 'chrome.exe')) {
         try {
@@ -213,66 +259,70 @@ function Open-AppWindow {
         Start-Process $AppUrl
         return $false
     }
-    New-Item -ItemType Directory -Force -Path $ProfileDir | Out-Null
+    [void][IO.Directory]::CreateDirectory($ProfileDir)
     $arguments = '--app={0} --user-data-dir="{1}" --no-first-run --no-default-browser-check --window-size=1400,900' -f `
         $AppUrl, $ProfileDir
-    Start-Process -FilePath $browser -ArgumentList $arguments | Out-Null
+    [void](Start-Hidden $browser $arguments)
     Write-Log "Opened app window with $browser"
     return $true
 }
 
 function Install-DesktopShortcut {
-    $desktop = [Environment]::GetFolderPath('Desktop')
-    $shortcutPath = Join-Path $desktop 'Study Copilot.lnk'
-    if (Test-Path $shortcutPath) { return }
+    $shortcutPath = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Study Copilot.lnk'
     $shell = New-Object -ComObject WScript.Shell
-    $shortcut = $shell.CreateShortcut($shortcutPath)
-    $shortcut.TargetPath = Join-Path $PSHOME 'powershell.exe'
-    $shortcut.Arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $PSCommandPath
+    $shortcut = $shell.CreateShortcut($shortcutPath)  # opens it when it exists
+    if (Test-Path $shortcutPath) {
+        # Shortcuts made before launcher.pyw start this script, which is slower.
+        # Leave any other shortcut of that name (the installed app) alone.
+        if ($shortcut.Arguments.IndexOf($PSCommandPath, [StringComparison]::OrdinalIgnoreCase) -lt 0) { return }
+    }
+    $shortcut.TargetPath = $PythonW
+    $shortcut.Arguments = '"{0}\launcher.pyw"' -f $PSScriptRoot
     $shortcut.WorkingDirectory = $Root
     if (Test-Path $Icon) { $shortcut.IconLocation = $Icon }
-    $shortcut.WindowStyle = 7
+    $shortcut.WindowStyle = 1
     $shortcut.Description = 'Open Study Copilot'
     $shortcut.Save()
-    Write-Log "Created desktop shortcut: $shortcutPath"
+    Write-Log "Desktop shortcut now starts launcher.pyw: $shortcutPath"
 }
 
 # ---- main -------------------------------------------------------------------
 
 $backend = $null
+$tracked = $false
 try {
     Write-Log 'Launcher started'
-    try { Install-DesktopShortcut } catch { Write-Log "Could not create the desktop shortcut: $($_.Exception.Message)" }
 
-    if (Test-Backend) {
-        # Already running (opened earlier): just show another window.
-        Write-Log 'Backend already running; opening a window only'
-        [void](Open-AppWindow)
-        return
+    if (Test-PortInUse) {
+        # Already running or still starting (opened earlier): just show another window.
+        if (Test-Backend 20) {
+            Write-Log 'Backend already running; opening a window only'
+            [void](Open-AppWindow)
+            return
+        }
+        throw "Another program is using port $Port. Close it, then try again."
     }
-
-    $splash.Show()
-    [System.Windows.Forms.Application]::DoEvents()
 
     Update-InterfaceIfNeeded
 
-    Set-Status 'Starting...'
     $backend = Start-Backend
-    $deadline = (Get-Date).AddSeconds(90)
-    while (-not (Test-Backend)) {
-        if ($backend.HasExited) {
-            $tail = ''
-            if (Test-Path $BackendLog) { $tail = (Get-Content $BackendLog -Tail 12) -join "`n" }
-            throw "The backend stopped while starting.`n`n$tail"
-        }
-        if ((Get-Date) -gt $deadline) { throw 'The backend did not start within 90 seconds. Details: data\launcher-backend.log' }
-        Wait-Briefly 250
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while (-not (Test-PortInUse)) {
+        if ($backend.HasExited) { throw (Get-BackendError) }
+        if ($clock.Elapsed.TotalSeconds -gt 30) { throw 'Python did not start within 30 seconds.' }
+        [Threading.Thread]::Sleep(10)
     }
-
-    Set-Status 'Opening...'
+    # The port is claimed, so the window can open while the backend loads.
     $tracked = Open-AppWindow
-    Wait-Briefly 800
-    $splash.Hide()
+
+    if (-not (Test-Backend 90 $backend -Splash)) {
+        if ($backend.HasExited) { throw (Get-BackendError) }
+        throw 'The backend did not start within 90 seconds. Details: data\launcher-backend.log'
+    }
+    Write-Log 'Backend ready'
+    Close-Splash
+
+    try { Install-DesktopShortcut } catch { Write-Log "Could not create the desktop shortcut: $($_.Exception.Message)" }
 
     if (-not $tracked) {
         # A normal browser tab: we can't tell when it closes, so leave the
@@ -307,11 +357,14 @@ try {
     }
 } catch {
     Write-Log "ERROR $($_.Exception.Message)"
-    $splash.Hide()
+    Close-Splash
+    # A window without a backend is no use.
+    if ($tracked) { Get-AppWindowProcesses | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } }
+    Add-Type -AssemblyName System.Windows.Forms
     [void][System.Windows.Forms.MessageBox]::Show(
         "Study Copilot could not start.`n`n$($_.Exception.Message)",
         'Study Copilot', 'OK', 'Error')
     Stop-Backend $backend
 } finally {
-    $splash.Close()
+    Close-Splash
 }

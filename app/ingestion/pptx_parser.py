@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from pptx import Presentation
-
 from app.ingestion.pdf_parser import PdfDocument, PdfPage
 
 
 def parse_pptx(path: str | Path) -> PdfDocument:
     """Represent each slide as a numbered page for the shared chunker."""
+    from pptx import Presentation  # on first use, it slows down app start-up
+
     source = Path(path)
     presentation = Presentation(str(source))
     pages: list[PdfPage] = []

@@ -7,16 +7,22 @@ swapped for Chroma/Qdrant later without touching callers.
 
 from __future__ import annotations
 
-import numpy as np
 import json
+from typing import TYPE_CHECKING
+
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.retrieval.filters import metadata_clause
 from app.retrieval.types import MetadataFilter, SearchHit
 
+if TYPE_CHECKING:
+    import numpy as np
+
 
 def _normalize_rows(mat: np.ndarray) -> np.ndarray:
+    import numpy as np
+
     norms = np.linalg.norm(mat, axis=1, keepdims=True)
     norms[norms == 0] = 1.0
     return mat / norms
@@ -30,6 +36,8 @@ def vector_search(
     flt: MetadataFilter | None = None,
     limit: int = 20,
 ) -> list[SearchHit]:
+    import numpy as np  # on first use, it slows down app start-up
+
     flt = flt or MetadataFilter()
     params: dict = {"model": model}
     where_extra = metadata_clause(flt, params)

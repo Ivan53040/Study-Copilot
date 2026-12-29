@@ -81,6 +81,7 @@ def _convert_to_wav(source: Path, target: Path, settings: Settings) -> None:
             capture_output=True,
             text=True,
             timeout=600,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except subprocess.CalledProcessError as exc:
         detail = (exc.stderr or exc.stdout or str(exc)).strip()
@@ -118,6 +119,7 @@ def _run_whisper(wav_path: Path, settings: Settings) -> str:
             capture_output=True,
             text=True,
             timeout=1800,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except subprocess.CalledProcessError as exc:
         detail = (exc.stderr or exc.stdout or str(exc)).strip()
