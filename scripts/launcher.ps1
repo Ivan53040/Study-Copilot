@@ -1,18 +1,20 @@
-# Study Copilot one-click launcher (Windows).
+# Study Copilot one-click launcher (Windows): the thorough one.
 #
-#   1. Starts the backend on http://127.0.0.1:8767. In this mode it also serves
-#      the built interface (frontend\dist-web), so no dev server is needed.
-#   2. Opens it in its own app window (Microsoft Edge or Chrome "app mode":
-#      no tabs or address bar) while the backend is still loading. The backend
-#      claims the port first, so the page simply waits for it.
-#   3. When that window is closed, stops the backend and runs one vault sync,
-#      like the packaged desktop app does.
+# A normal start doesn't come here: the shortcut runs launcher.pyw, a single
+# Python process that is up faster than PowerShell (see launcher_backend.py).
+# That hands over to this script when there is more to do:
 #
-# The interface is rebuilt automatically (npm run build:web) whenever the
-# frontend source is newer than the last build. The first run also puts a
+#   * The interface source is newer than the last build: rebuild it first
+#     (npm run build:web), with a small "Updating..." window.
+#   * The app is already running: open another window.
+#   * Edge and Chrome were not found: use the default browser.
+#   * Another program holds the port, or the .venv is missing: say so.
+#
+# It then starts the backend on http://127.0.0.1:8767, opens the app window
+# (Edge or Chrome "app mode") while that is still loading, and when the window
+# is closed, stops the backend and runs one vault sync. It also puts a
 # "Study Copilot" shortcut on the desktop.
 #
-# Start it with "Study Copilot.cmd" in the project folder, or the shortcut.
 # Logs: data\launcher.log, data\launcher-backend.log, data\launcher-build.log
 #
 # Start-up time matters here (measure it with scripts\bench_startup.py). Until
@@ -267,17 +269,21 @@ function Open-AppWindow {
 
 function Install-DesktopShortcut {
     $shortcutPath = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Study Copilot.lnk'
-    if (Test-Path $shortcutPath) { return }
     $shell = New-Object -ComObject WScript.Shell
-    $shortcut = $shell.CreateShortcut($shortcutPath)
-    $shortcut.TargetPath = Join-Path $PSHOME 'powershell.exe'
-    $shortcut.Arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $PSCommandPath
+    $shortcut = $shell.CreateShortcut($shortcutPath)  # opens it when it exists
+    if (Test-Path $shortcutPath) {
+        # Shortcuts made before launcher.pyw start this script, which is slower.
+        # Leave any other shortcut of that name (the installed app) alone.
+        if ($shortcut.Arguments.IndexOf($PSCommandPath, [StringComparison]::OrdinalIgnoreCase) -lt 0) { return }
+    }
+    $shortcut.TargetPath = $PythonW
+    $shortcut.Arguments = '"{0}\launcher.pyw"' -f $PSScriptRoot
     $shortcut.WorkingDirectory = $Root
     if (Test-Path $Icon) { $shortcut.IconLocation = $Icon }
-    $shortcut.WindowStyle = 7
+    $shortcut.WindowStyle = 1
     $shortcut.Description = 'Open Study Copilot'
     $shortcut.Save()
-    Write-Log "Created desktop shortcut: $shortcutPath"
+    Write-Log "Desktop shortcut now starts launcher.pyw: $shortcutPath"
 }
 
 # ---- main -------------------------------------------------------------------

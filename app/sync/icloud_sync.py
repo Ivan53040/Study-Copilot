@@ -104,7 +104,12 @@ def sync_to_icloud(
         cmd.append("/L")  # list only, change nothing
 
     logger.info("Syncing vault -> iCloud (%s%s)", sc.mode, " dry-run" if dry_run else "")
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
     code = proc.returncode
     ok = code <= _ROBOCOPY_OK_MAX
     msg = (

@@ -90,13 +90,12 @@ def install(path: str) -> None:
 
 def refresh(path: str, names: list[str]) -> bool:
     """Write the cache file again if one of the modules ``names`` was not in it."""
-    found, complete = {}, True
+    found, complete = dict(_modules), True
     for name in names:
         spec = getattr(sys.modules.get(name), "__spec__", None)
         if spec is None or spec.name != name or not isinstance(spec.loader, SourceFileLoader):
             continue  # built in, frozen or a binary extension
-        if name in _modules:
-            found[name] = _modules[name]
+        if name in found:
             continue
         try:
             with open(spec.cached, "rb") as file:

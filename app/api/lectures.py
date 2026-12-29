@@ -223,6 +223,7 @@ try {
                 "-Command",
                 script,
             ],
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             capture_output=True,
             text=True,
             timeout=120,

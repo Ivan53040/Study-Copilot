@@ -1,11 +1,10 @@
 """Measure how long the one-click launcher takes to show a usable app (Windows).
 
-Runs the real ``scripts/launcher.ps1`` exactly like the desktop shortcut does,
-but inside a sandbox: copies of the vault, the "iCloud" folder, the database
+Runs the real launcher exactly like the desktop shortcut does, but inside a sandbox: copies of the vault, the "iCloud" folder, the database
 and the app-window profile, on another port. Nothing real is synced or edited
 (opening the app normally runs a two-way sync of your notes).
 
-The clock starts when powershell.exe is spawned and stops when the page reports:
+The clock starts when the launcher is spawned and stops when the page reports:
 
 * ``shell`` - the chat box is on screen and accepts typing;
 * ``ready`` - and /health, /conversations and /settings have answered, so the
@@ -135,10 +134,11 @@ def _build_sandbox(work: Path, fixture: Path, source: Path, index: int) -> Path:
     page.write_text(html.replace("<head>", "<head>" + _BEACON % BEACON_PORT, 1), encoding="utf-8")
     os.utime(page, ns=(built.st_atime_ns, built.st_mtime_ns))  # or it would look out of date
 
-    launcher = box / "scripts" / "launcher.ps1"
-    text, count = re.subn(r"(\$Port\s*=\s*)8767", rf"\g<1>{PORT}", launcher.read_text(encoding="utf-8"))
-    assert count == 1, "launcher.ps1 no longer sets $Port = 8767"
-    launcher.write_text(text, encoding="utf-8")
+    for name in ("launcher.ps1", "launcher_backend.py"):
+        launcher = box / "scripts" / name
+        if launcher.exists():
+            text = launcher.read_text(encoding="utf-8")
+            launcher.write_text(re.sub(r"(?m)^(\$?port\s*=\s*)8767", rf"\g<1>{PORT}", text, flags=re.I), encoding="utf-8")
 
     venv = box / ".venv"
     if not venv.exists():
@@ -153,7 +153,7 @@ $box = '{box}'.ToLower()
 function Mine {{ Get-CimInstance Win32_Process | Where-Object {{ $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.ToLower().Contains($box) }} }}
 $all = @(Mine)
 # Launcher and backend first, so closing the window doesn't start a sync.
-$all | Where-Object Name -notin 'msedge.exe','chrome.exe' | ForEach-Object {{ taskkill /PID $_.ProcessId /T /F 2>$null | Out-Null }}
+$all | Where-Object Name -notin 'msedge.exe','chrome.exe' | ForEach-Object {{ taskkill /PID $_.ProcessId /F 2>$null | Out-Null }}
 Get-NetTCPConnection -State Listen -LocalPort {PORT} -ErrorAction SilentlyContinue | ForEach-Object {{ taskkill /PID $_.OwningProcess /F 2>$null | Out-Null }}
 # The window closes normally (a killed browser starts differently next time).
 $browser = @(Get-Process msedge,chrome -ErrorAction SilentlyContinue | Where-Object {{ $all.ProcessId -contains $_.Id }})
@@ -183,15 +183,17 @@ class _Beacons(http.server.BaseHTTPRequestHandler):
 
 def _run_once(box: Path, timeout: float, stay_open: float = 0) -> dict[str, float]:
     _Beacons.seen.clear()
-    startup = subprocess.STARTUPINFO()
-    startup.dwFlags = subprocess.STARTF_USESHOWWINDOW
-    startup.wShowWindow = 7  # minimised, like the shortcut
-    launcher = box / "scripts" / "launcher.ps1"
+    options: dict = {}
+    if (box / "scripts" / "launcher.pyw").exists():
+        command = [str(box / ".venv/Scripts/pythonw.exe"), str(box / "scripts" / "launcher.pyw")]
+    else:  # versions before launcher.pyw
+        command = [str(POWERSHELL), "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", str(box / "scripts" / "launcher.ps1")]
+        startup = subprocess.STARTUPINFO()
+        startup.dwFlags = subprocess.STARTF_USESHOWWINDOW
+        startup.wShowWindow = 7  # minimised, like the shortcut
+        options = {"startupinfo": startup, "creationflags": subprocess.CREATE_NEW_CONSOLE}
     started = time.perf_counter()
-    subprocess.Popen(
-        [str(POWERSHELL), "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", str(launcher)],
-        cwd=box, startupinfo=startup, creationflags=subprocess.CREATE_NEW_CONSOLE,
-    )
+    subprocess.Popen(command, cwd=box, **options)
     try:
         with _Beacons.changed:
             if not _Beacons.changed.wait_for(lambda: "ready" in _Beacons.seen, timeout):
@@ -233,7 +235,8 @@ def main() -> None:
         for run in range(args.runs + 1):  # the first round only warms caches
             for index, box in enumerate(boxes):
                 # Long enough for the app to save its start-up caches.
-                timing = _run_once(box, args.timeout, stay_open=0 if run else 9)
+                caches = (box / "scripts" / "module_cache.py").exists()
+                timing = _run_once(box, args.timeout, stay_open=9 if caches and not run else 0)
                 print(f"{args.source[index]} {'warm-up' if run == 0 else f'run {run}'}: {json.dumps(timing)}", flush=True)
                 if run:
                     results[index].append(timing)
